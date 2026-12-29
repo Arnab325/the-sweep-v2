@@ -31,7 +31,7 @@ def _request(method: str, path: str, *, body: bytes | None = None, content_type:
     }
     if content_type:
         headers["Content-Type"] = content_type
-    if method == "PUT":
+    if method == "POST":
         headers["x-upsert"] = "true"
     request = Request(url, data=body, headers=headers, method=method)
     try:
@@ -45,7 +45,7 @@ def _request(method: str, path: str, *, body: bytes | None = None, content_type:
 
 def upload_file(local_path, object_path: str, content_type: str = "text/csv") -> None:
     with open(local_path, "rb") as source:
-        _request("PUT", object_path, body=source.read(), content_type=content_type)
+        _request("POST", object_path, body=source.read(), content_type=content_type)
 
 
 def download_file(object_path: str) -> bytes:

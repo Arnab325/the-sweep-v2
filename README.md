@@ -31,6 +31,30 @@ python -m uvicorn app.main:app --reload --host localhost
 
 API docs: http://localhost:8000/docs and http://localhost:8000/redoc.
 
+## Deploy FastAPI on Render
+
+Create a Render **Web Service** from this repository and configure it as a native Python service:
+
+- Root Directory: `backend`
+- Build Command: `pip install -r requirements.txt`
+- Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+
+Add these environment variables in Render. Keep secret values in Render's environment settings, not in GitHub:
+
+- `DATABASE_URL`: Supabase PostgreSQL Session pooler URI, using the `postgresql+psycopg://` scheme and `sslmode=require`.
+- `SUPABASE_URL`: Supabase project base URL, without `/rest/v1/`.
+- `SUPABASE_SERVICE_ROLE_KEY`: server-only Supabase secret/service-role key.
+- `SUPABASE_STORAGE_BUCKET`: `sweep-files`.
+- `JWT_SECRET`: a newly generated random value at least 32 characters long.
+- `APP_ENV`: `production`.
+- `COOKIE_SECURE`: `true`.
+- `COOKIE_SAMESITE`: `none` when the frontend and backend use different site domains; use `lax` for local development.
+- `FRONTEND_ORIGIN` and `CORS_ORIGINS`: the deployed frontend origin, with no trailing slash.
+- `MAX_FILES_PER_USER`: optional; defaults to `10`.
+- `GROQ_API_KEY`: optional, only needed for AskLLM.
+
+The service uses Render's `PORT` value. Account, file, job, and report metadata is stored in Supabase PostgreSQL. Raw and cleaned CSVs plus JSON and PDF reports are stored in the private `sweep-files` bucket. The backend uses local files only as temporary processing cache. Oldest files beyond `MAX_FILES_PER_USER` are removed from Storage and PostgreSQL.
+
 ## Run frontend
 
 In another terminal:
@@ -71,11 +95,11 @@ The proposed cleaning plan covers empty rows/columns, duplicates, whitespace, co
 
 A later AI feature can help identify candidate target (Y) and feature (X) columns, distinguish dependent and independent variables, explain likely prediction task types, and guide model training. Version 1 provides a rule-based plan after the user chooses X and Y; it does not automatically select variables or train prediction models. Users must decide the target and prediction goal themselves.
 
-The original upload is stored under a UUID name and is never modified. Pandas loads each file into memory; the configured upload limit does not imply unlimited processing capacity.
+The original upload is stored under a user-scoped UUID path and is never modified. Pandas loads each file into memory; the configured upload limit does not imply unlimited processing capacity.
 
 ## Configuration
 
-See `backend/.env.example` for API configuration. The API uses local filesystem storage and in-memory file/job metadata. A restart clears that metadata; persisted source and result files remain on disk but are not discoverable through the current API. Authentication uses the configured database. Cloud storage and asynchronous workers are not included.
+See `backend/.env.example` for local API configuration. FastAPI keeps account and session records in PostgreSQL, and associates every uploaded file and processing job with its owner. Supabase Storage holds raw and cleaned CSV files plus JSON and PDF reports. The private bucket is accessed by FastAPI with its server-only service-role key; the frontend never receives that key. The backend retains the latest ten files per user by default, controlled by `MAX_FILES_PER_USER`. Existing local SQLite accounts and runtime files are not migrated; users can register fresh accounts against Supabase PostgreSQL.
 
 ## Frontend and backend connection
 

@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, Form, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import select
 
 from app.core.errors import api_error
 from app.core.logging import configure_logging
@@ -27,11 +28,15 @@ from app.services.data_intelligence import build_data_intelligence
 from app.services.report_generator import generate_pdf_report
 from app.services.askllm import answer_csv_question
 from app.services.supabase_storage import upload_file as upload_to_supabase
+from app.services.supabase_storage import delete_files as delete_supabase_files
+from app.services.supabase_storage import download_file as download_from_supabase
 from app.api.auth import router as auth_router
+from app.api.dependencies import CurrentUser, DbDep
 from app.core.settings import get_settings
 from app.core.database import Base, engine
 from app.models.user import User
 from app.models.auth_session import AuthSession
+from app.models.file_asset import FileAsset, ProcessingJob
 
 configure_logging()
 logger = logging.getLogger("the_sweep")
@@ -88,10 +93,103 @@ async def internal_error_handler(request, exc):
     return JSONResponse(status_code=500, content={"success": False, "error": {"code": "INTERNAL_ERROR", "message": "An internal error occurred."}})
 
 
-def get_file(file_id: str) -> FileRecord:
-    record = files.get(file_id)
-    if record is None: raise api_error(404, "FILE_NOT_FOUND", "The requested file was not found.")
+def _materialize_storage(object_path: str | None, local_path: Path) -> Path | None:
+    if not object_path:
+        return None
+    if not local_path.exists():
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_path.write_bytes(download_from_supabase(object_path))
+    return local_path
+
+
+def get_file(file_id: str, db, user: User) -> FileRecord:
+    try:
+        row = db.get(FileAsset, uuid.UUID(file_id))
+    except (ValueError, TypeError):
+        row = None
+    if row is None or row.user_id != user.id:
+        raise api_error(404, "FILE_NOT_FOUND", "The requested file was not found.")
+    path = settings.upload_dir / f"{row.id}.csv"
+    _materialize_storage(row.storage_path, path)
+    record = FileRecord(
+        str(row.id), row.filename, row.size, path,
+        storage_path=row.storage_path,
+        latest_job_id=str(row.latest_job_id) if row.latest_job_id else None,
+        analysis=row.analysis or {},
+        cleaning_plan=row.cleaning_plan or {},
+        workflow_mode=row.workflow_mode,
+        model_plan=row.model_plan or {},
+    )
+    if row.latest_job_id:
+        latest_job = db.get(ProcessingJob, row.latest_job_id)
+        if latest_job and latest_job.user_id == user.id:
+            record.cleaned_path = _materialize_storage(
+                latest_job.output_storage_path,
+                settings.processed_dir / f"{latest_job.id}.csv",
+            )
+    files[file_id] = record
     return record
+
+
+def get_job(job_id: str, db, user: User) -> JobRecord:
+    try:
+        row = db.get(ProcessingJob, uuid.UUID(job_id))
+    except (ValueError, TypeError):
+        row = None
+    if row is None or row.user_id != user.id:
+        raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+    output_path = None
+    if row.output_storage_path:
+        output_path = _materialize_storage(
+            row.output_storage_path,
+            settings.processed_dir / f"{row.id}.csv",
+        )
+    job = JobRecord(
+        str(row.id), str(row.file_id), row.status,
+        report=row.report or {}, error=row.error,
+        output_path=output_path,
+        output_storage_path=row.output_storage_path,
+        report_json_path=row.report_json_path,
+        report_pdf_path=row.report_pdf_path,
+        source_row_indices=row.source_row_indices or [],
+    )
+    jobs[job_id] = job
+    return job
+
+
+def _retain_latest_files(db, user_id: uuid.UUID) -> None:
+    rows = list(db.scalars(
+        select(FileAsset)
+        .where(FileAsset.user_id == user_id)
+        .order_by(FileAsset.created_at.desc())
+    ))
+    old_rows = rows[settings.max_files_per_user:]
+    if not old_rows:
+        return
+    old_ids = [row.id for row in old_rows]
+    old_jobs = list(db.scalars(select(ProcessingJob).where(ProcessingJob.file_id.in_(old_ids))))
+    paths = [row.storage_path for row in old_rows]
+    for job_row in old_jobs:
+        paths.extend(path for path in (
+            job_row.output_storage_path,
+            job_row.report_json_path,
+            job_row.report_pdf_path,
+        ) if path)
+    try:
+        delete_supabase_files(paths)
+    except Exception:
+        logger.exception("file_retention_storage_delete_failed user_id=%s", user_id)
+        return
+    for row in old_rows:
+        files.pop(str(row.id), None)
+        (settings.upload_dir / f"{row.id}.csv").unlink(missing_ok=True)
+        db.delete(row)
+    for job_row in old_jobs:
+        jobs.pop(str(job_row.id), None)
+        (settings.processed_dir / f"{job_row.id}.csv").unlink(missing_ok=True)
+        (settings.report_dir / f"{job_row.id}.json").unlink(missing_ok=True)
+        (settings.report_dir / f"{job_row.id}.pdf").unlink(missing_ok=True)
+    db.commit()
 
 
 def _model_guidance(analysis: dict) -> dict:
@@ -212,6 +310,14 @@ def _json_safe(value):
     return str(value)
 
 
+def _json_compatible(value):
+    if isinstance(value, dict):
+        return {str(key): _json_compatible(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_compatible(item) for item in value]
+    return _json_safe(value)
+
+
 def _whitespace_count(frame: pd.DataFrame) -> int:
     return sum(int(series.astype("string").ne(series.astype("string").str.strip()).sum()) for _, series in frame.select_dtypes(include=["object", "string"]).items())
 
@@ -295,10 +401,19 @@ def _create_model_plan(analysis: dict, request: ModelPlanRequest) -> dict:
     }
 
 
-def _run_cleaning(record: FileRecord, *, operations: dict[str, bool], missing_values: dict[str, str], numeric_columns: list[str], date_columns: list[str]) -> tuple[JobRecord, dict]:
-    job_id = str(uuid.uuid4()); job = JobRecord(job_id, record.file_id, "processing"); jobs[job_id] = job
+def _run_cleaning(record: FileRecord, *, operations: dict[str, bool], missing_values: dict[str, str], numeric_columns: list[str], date_columns: list[str], db, user: User) -> tuple[JobRecord, dict]:
+    job_uuid = uuid.uuid4()
+    job_id = str(job_uuid)
+    job = JobRecord(job_id, record.file_id, "processing")
+    db.add(ProcessingJob(
+        id=job_uuid, file_id=uuid.UUID(record.file_id), user_id=user.id,
+        status="processing", report={}, source_row_indices=[],
+    ))
+    db.commit()
+    jobs[job_id] = job
     logger.info("cleaning_started file_id=%s job_id=%s", record.file_id, job_id)
     output: Path | None = None
+    remote_paths: list[str] = []
     try:
         original = read_csv(str(record.path)); before = profile(original)
         options = {**operations, "missing_values": missing_values, "numeric_columns": numeric_columns, "date_columns": date_columns}
@@ -331,11 +446,51 @@ def _run_cleaning(record: FileRecord, *, operations: dict[str, bool], missing_va
             report["analysis"] = {**before, "visualizations": build_charts(original, before)}
             report["after_analysis"] = {**after, "visualizations": build_charts(checked, after)}
             report["algorithm_guidance"] = _model_guidance(before)
+        report = _json_compatible(report)
         report_path = settings.report_dir / f"{job_id}.json"
         report_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
-        record.cleaned_path = output; job.output_path = output; job.report = report; job.status = "completed"
+        pdf_path = settings.report_dir / f"{job_id}.pdf"
+        generate_pdf_report(pdf_path, filename=record.filename, report=report, analysis=record.analysis)
+
+        job.output_storage_path = f"processed/{user.id}/{job_id}.csv"
+        job.report_json_path = f"reports/{user.id}/{job_id}.json"
+        job.report_pdf_path = f"reports/{user.id}/{job_id}.pdf"
+        for local_path, remote_path, content_type in (
+            (output, job.output_storage_path, "text/csv"),
+            (report_path, job.report_json_path, "application/json"),
+            (pdf_path, job.report_pdf_path, "application/pdf"),
+        ):
+            upload_to_supabase(local_path, remote_path, content_type)
+            remote_paths.append(remote_path)
+
+        record.cleaned_path = output
+        record.latest_job_id = job_id
+        job.output_path = output
+        job.report = report
+        job.status = "completed"
+        job_row = db.get(ProcessingJob, job_uuid)
+        file_row = db.get(FileAsset, uuid.UUID(record.file_id))
+        job_row.status = job.status
+        job_row.report = report
+        job_row.output_storage_path = job.output_storage_path
+        job_row.report_json_path = job.report_json_path
+        job_row.report_pdf_path = job.report_pdf_path
+        job_row.source_row_indices = job.source_row_indices
+        file_row.latest_job_id = job_uuid
+        db.commit()
     except Exception:
         job.status = "failed"; job.error = "Cleaning or validation failed."
+        db.rollback()
+        job_row = db.get(ProcessingJob, job_uuid)
+        if job_row is not None:
+            job_row.status = "failed"
+            job_row.error = job.error
+            db.commit()
+        if remote_paths:
+            try:
+                delete_supabase_files(remote_paths)
+            except Exception:
+                logger.exception("cleaned_artifact_cleanup_failed job_id=%s", job_id)
         if output is not None:
             output.unlink(missing_ok=True)
         logger.exception("cleaning_failed job_id=%s", job_id)
@@ -398,12 +553,14 @@ async def check_csv_source(
         ),
     }
 @app.post("/api/v1/files/upload", tags=["files"], summary="Upload a CSV")
-async def upload(file: UploadFile = File(...), mode: Literal["automatic", "clean_only", "analysis_only"] = Form("automatic")):
+async def upload(user: CurrentUser, db: DbDep, file: UploadFile = File(...), mode: Literal["automatic", "clean_only", "analysis_only"] = Form("automatic")):
     logger.info("upload_started")
     filename = (file.filename or "upload.csv").replace("\\", "/").rsplit("/", 1)[-1]
     if Path(filename).suffix.lower() != ".csv":
         raise api_error(400, "INVALID_FILE_TYPE", "Only .csv files are accepted.")
     file_id = str(uuid.uuid4()); path = settings.upload_dir / f"{file_id}.csv"; size = 0
+    storage_path = f"raw/{user.id}/{file_id}.csv"
+    stored_object = False
     try:
         with path.open("wb") as target:
             while chunk := await file.read(1024 * 1024):
@@ -433,11 +590,22 @@ async def upload(file: UploadFile = File(...), mode: Literal["automatic", "clean
             cleaning_plan = _propose_cleaning_plan(source_frame, profile(source_frame))
         elif mode == "automatic":
             cleaning_plan = _propose_cleaning_plan(source_frame, analysis)
-        storage_path = f"raw/{file_id}.csv"
         upload_to_supabase(path, storage_path)
-        #Store the file record
+        stored_object = True
         record = FileRecord(file_id, filename, size, path, storage_path=storage_path, analysis=analysis, cleaning_plan=cleaning_plan, workflow_mode=mode)
+        db.add(FileAsset(
+            id=uuid.UUID(file_id), user_id=user.id, filename=filename, size=size,
+            workflow_mode=mode, storage_path=storage_path, analysis=_json_compatible(analysis),
+            cleaning_plan=_json_compatible(cleaning_plan), model_plan={},
+        ))
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            delete_supabase_files([storage_path])
+            raise
         files[file_id] = record
+        _retain_latest_files(db, user.id)
         logger.info("upload_completed file_id=%s size=%s", file_id, size)
         status = "analyzed" if mode == "analysis_only" else "awaiting_consent"
         return {"file_id": file_id, 
@@ -449,25 +617,30 @@ async def upload(file: UploadFile = File(...), mode: Literal["automatic", "clean
     except Exception:
         if file_id not in files:
             path.unlink(missing_ok=True)
+            if stored_object:
+                try:
+                    delete_supabase_files([storage_path])
+                except Exception:
+                    logger.exception("orphan_upload_cleanup_failed file_id=%s", file_id)
         raise
 
 @app.get("/api/v1/files/{file_id}", tags=["files"])
-def file_info(file_id: str):
-    record = get_file(file_id)
+def file_info(file_id: str, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
     status = "cleaned" if record.cleaned_path else ("analyzed" if record.workflow_mode == "analysis_only" else "awaiting_consent")
     return {"file_id": record.file_id, "filename": record.filename, "size": record.size, "mode": record.workflow_mode, "status": status}
 
 
 @app.post("/api/v1/files/{file_id}/analyze", tags=["analysis"])
-def analyze(file_id: str):
-    record = get_file(file_id); logger.info("analysis_started file_id=%s", file_id)
+def analyze(file_id: str, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user); logger.info("analysis_started file_id=%s", file_id)
     result = dict(record.analysis); result["file_id"] = file_id
     logger.info("analysis_completed file_id=%s", file_id); return result
 
 
 @app.get("/api/v1/files/{file_id}/analysis", tags=["analysis"], summary="Get the upload analysis and proposed consent plan")
-def get_analysis(file_id: str):
-    record = get_file(file_id)
+def get_analysis(file_id: str, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
     return {"file_id": file_id, "analysis": record.analysis, "cleaning_plan": record.cleaning_plan}
 
 
@@ -478,8 +651,8 @@ def askllm_status():
 
 
 @app.post("/api/v1/files/{file_id}/ask", tags=["AskLLM"], summary="Ask a question about an uploaded CSV")
-async def ask_file(file_id: str, request: AskLLMRequest):
-    record = get_file(file_id)
+async def ask_file(file_id: str, request: AskLLMRequest, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
     api_key = settings.groq_api_key.strip()
     model = settings.groq_model
     if not api_key:
@@ -505,8 +678,8 @@ async def ask_file(file_id: str, request: AskLLMRequest):
     tags=["intelligence"],
     summary="Get advanced dataset intelligence",
 )
-def dataset_intelligence(file_id: str):
-    record = get_file(file_id)
+def dataset_intelligence(file_id: str, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
 
     frame = read_csv(str(record.path))
 
@@ -529,8 +702,8 @@ def dataset_intelligence(file_id: str):
     tags=["source verification"],
     summary="Get dataset provenance assessment",
 )
-def dataset_provenance(file_id: str):
-    record = get_file(file_id)
+def dataset_provenance(file_id: str, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
 
     return {
         "file_id": file_id,
@@ -542,19 +715,22 @@ def dataset_provenance(file_id: str):
     }
 
 @app.post("/api/v1/files/{file_id}/model-plan", tags=["model-planning"], summary="Build a user-selected X/Y modeling plan")
-def model_plan(file_id: str, request: ModelPlanRequest):
-    record = get_file(file_id)
+def model_plan(file_id: str, request: ModelPlanRequest, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
     if record.workflow_mode == "clean_only":
         raise api_error(409, "MODE_NOT_AVAILABLE", "Model planning is not available in clean_only mode. Upload with automatic or analysis_only mode.")
     full_analysis = profile(read_csv(str(record.path)))
     plan = _create_model_plan(full_analysis, request)
     record.model_plan = plan
+    file_row = db.get(FileAsset, uuid.UUID(file_id))
+    file_row.model_plan = _json_compatible(plan)
+    db.commit()
     return plan
 
 
 @app.post("/api/v1/files/{file_id}/clean", tags=["cleaning"], summary="Clean a CSV after explicit consent")
-def clean(file_id: str, request: CleaningRequest):
-    record = get_file(file_id)
+def clean(file_id: str, request: CleaningRequest, user: CurrentUser, db: DbDep):
+    record = get_file(file_id, db, user)
     if record.workflow_mode == "analysis_only":
         raise api_error(409, "CLEANING_NOT_AVAILABLE", "This file was uploaded in analysis_only mode.")
     if not request.consent:
@@ -603,34 +779,30 @@ def clean(file_id: str, request: CleaningRequest):
             overrides = {source_by_normalized.get(key, key): value for key, value in overrides.items()}
         missing_values.update(overrides)
     try:
-        job, report = _run_cleaning(record, operations=operations, missing_values=missing_values, numeric_columns=numeric_columns, date_columns=date_columns)
+        job, report = _run_cleaning(record, operations=operations, missing_values=missing_values, numeric_columns=numeric_columns, date_columns=date_columns, db=db, user=user)
     except Exception as exc:
         raise api_error(422, "CLEANING_FAILED", "Cleaning or validation failed.") from exc
     return {"job_id": job.job_id, "file_id": file_id, "status": job.status, "report": report}
 
 
 @app.get("/api/v1/jobs/{job_id}", tags=["jobs"])
-def job_status(job_id: str):
-    job = jobs.get(job_id)
-    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+def job_status(job_id: str, user: CurrentUser, db: DbDep):
+    job = get_job(job_id, db, user)
     return {"job_id": job_id, "file_id": job.file_id, "status": job.status, "error": job.error}
 
 
 @app.get("/api/v1/jobs/{job_id}/report", tags=["jobs"])
-def job_report(job_id: str):
-    job = jobs.get(job_id)
-    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+def job_report(job_id: str, user: CurrentUser, db: DbDep):
+    job = get_job(job_id, db, user)
     return job.report
 
 
 @app.get("/api/v1/jobs/{job_id}/preview", tags=["jobs"], summary="Compare matching original and cleaned rows")
-def job_preview(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100)):
-    job = jobs.get(job_id)
-    if not job:
-        raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+def job_preview(job_id: str, user: CurrentUser, db: DbDep, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100)):
+    job = get_job(job_id, db, user)
     if job.output_path is None or not job.output_path.exists():
         raise api_error(404, "FILE_NOT_FOUND", "The cleaned result is not available.")
-    record = get_file(job.file_id)
+    record = get_file(job.file_id, db, user)
     original = read_csv(str(record.path)); cleaned = read_csv(str(job.output_path))
     start = (page - 1) * page_size; end = min(len(cleaned), start + page_size)
     report = job.report or {}
@@ -663,58 +835,16 @@ def job_preview(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(
     "/api/v1/jobs/{job_id}/report/download",
     tags=["jobs"],
 )
-def report_download(job_id: str):
-
-    job = jobs.get(job_id)
-
-    if not job:
-        raise api_error(
-            404,
-            "JOB_NOT_FOUND",
-            "The requested job was not found.",
-        )
-
-    json_path = settings.report_dir / f"{job_id}.json"
-
-    if not json_path.exists():
-        raise api_error(
-            404,
-            "JOB_NOT_FOUND",
-            "The report is not available.",
-        )
-
-    try:
-        report = json.loads(
-            json_path.read_text(
-                encoding="utf-8"
-            )
-        )
-
-        record = get_file(job.file_id)
-
-        pdf_path = (
-            settings.report_dir
-            / f"{job_id}.pdf"
-        )
-
-        generate_pdf_report(
-            pdf_path,
-            filename=record.filename,
-            report=report,
-            analysis=record.analysis,
-        )
-
-    except Exception as exc:
-        logger.exception(
-            "report_pdf_generation_failed job_id=%s",
-            job_id,
-        )
-
-        raise api_error(
-            500,
-            "REPORT_GENERATION_FAILED",
-            "The PDF report could not be generated.",
-        ) from exc
+def report_download(job_id: str, user: CurrentUser, db: DbDep):
+    job = get_job(job_id, db, user)
+    if not job.report_pdf_path:
+        raise api_error(404, "JOB_NOT_FOUND", "The report is not available.")
+    pdf_path = _materialize_storage(
+        job.report_pdf_path,
+        settings.report_dir / f"{job_id}.pdf",
+    )
+    if pdf_path is None:
+        raise api_error(404, "JOB_NOT_FOUND", "The report is not available.")
 
     return FileResponse(
         pdf_path,
@@ -726,18 +856,17 @@ def report_download(job_id: str):
 
 
 @app.get("/api/v1/files/{file_id}/preview", tags=["files"])
-def preview(file_id: str, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200), cleaned: bool = False):
-    record = get_file(file_id); path = record.cleaned_path if cleaned else record.path
+def preview(file_id: str, user: CurrentUser, db: DbDep, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200), cleaned: bool = False):
+    record = get_file(file_id, db, user); path = record.cleaned_path if cleaned else record.path
     if cleaned and path is None: raise api_error(404, "FILE_NOT_FOUND", "No cleaned result is available for this file.")
     frame = read_csv(str(path)); start = (page - 1) * page_size
     return {"page": page, "page_size": page_size, "total_rows": len(frame), "columns": list(frame.columns), "rows": frame.iloc[start:start + page_size].astype(object).where(pd.notna(frame.iloc[start:start + page_size]), None).to_dict(orient="records")}
 
 
 @app.get("/api/v1/jobs/{job_id}/download", tags=["jobs"])
-def download(job_id: str):
-    job = jobs.get(job_id)
-    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
-    record = get_file(job.file_id)
+def download(job_id: str, user: CurrentUser, db: DbDep):
+    job = get_job(job_id, db, user)
+    record = get_file(job.file_id, db, user)
     if not job.output_path or not job.output_path.exists(): raise api_error(404, "FILE_NOT_FOUND", "The cleaned CSV is not available.")
     logger.info("download_requested job_id=%s", job_id)
     return FileResponse(job.output_path, media_type="text/csv", filename=f"cleaned-{Path(record.filename).name}")

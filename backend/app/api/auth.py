@@ -63,7 +63,7 @@ def issue_session(
         value=f"{session.id}.{refresh}",
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         path="/api/v1/auth",
         max_age=settings.refresh_token_days * 86400,
     )
@@ -174,7 +174,7 @@ def refresh(request: Request, response: Response, db: DbDep):
         value=f"{session.id}.{new_refresh}",
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         path="/api/v1/auth",
         max_age=settings.refresh_token_days * 86400,
     )

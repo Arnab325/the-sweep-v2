@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
     jwt_algorithm: str = "HS256"
     cookie_secure: bool = False
+    cookie_samesite: str = "lax"
     access_token_minutes: int = 15
     refresh_token_days: int = 7
     groq_api_key: str = ""
@@ -49,6 +50,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_service_role_key: str = ""
     supabase_storage_bucket: str = "sweep-files"
+    max_files_per_user: int = Field(default=10, gt=0)
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",

@@ -244,12 +244,53 @@ export default function Home() {
     window.localStorage.setItem("sweep-theme", nextTheme);
   }
 
+  async function authenticatedFetch(path: string, init?: RequestInit) {
+    const send = (token: string | null) => {
+      const headers = new Headers(init?.headers);
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      return fetch(`${base}${path}`, { ...init, headers, credentials: "include" });
+    };
+    let token = window.sessionStorage.getItem("sweep-access-token");
+    let response = await send(token);
+    if (response.status !== 401) return response;
+
+    const refreshed = await fetch(`${base}/api/v1/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+    }).catch(() => null);
+    if (!refreshed?.ok) return response;
+    const refreshBody = await refreshed.json().catch(() => ({}));
+    token = typeof refreshBody.access_token === "string" ? refreshBody.access_token : null;
+    if (!token) return response;
+    window.sessionStorage.setItem("sweep-access-token", token);
+    response = await send(token);
+    return response;
+  }
+
   async function api<T = Json>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`${base}${path}`, init);
+    const response = await authenticatedFetch(path, init);
     const contentType = response.headers.get("content-type") || "";
     const body = contentType.includes("application/json") ? await response.json() : null;
     if (!response.ok) throw new Error(errorMessage(body, `Request failed (${response.status})`));
     return body as T;
+  }
+
+  async function downloadProtected(path: string, filename: string) {
+    const response = await authenticatedFetch(path);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      setError(errorMessage(body, `Download failed (${response.status})`));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
   }
 
   function resetWorkspace() {
@@ -881,13 +922,13 @@ function onDrop(
               </div>
             </section>
 
-            <section className="table-section"><div className="table-heading"><div><span className="overline">{isCleaned ? "CLEANED DATA PREVIEW" : "A GLIMPSE INSIDE"}</span><h2>{isCleaned ? "Your rows, after the sweep." : "A few rows from your file."}</h2><p>{isCleaned ? "Your original remains untouched; this is the cleaned output." : "This is a preview, not the full dataset."}</p></div>{jobId && <div className="download-actions"><a className="download-button" href={`${base}/api/v1/jobs/${jobId}/download`}><Icon name="download" size={16}/> Cleaned CSV</a><a className="report-link" href={`${base}/api/v1/jobs/${jobId}/report/download`}>Download report <Icon name="arrow" size={13}/></a></div>}</div>
-              {report && <div className="report-strip"><span className="report-check"><Icon name="check" size={14}/></span><span><b>Cleaning report ready</b><small>{report.changes?.missing_values_filled ?? 0} values filled · {report.changes?.rows_removed ?? 0} empty rows removed · {report.changes?.duplicates_removed ?? 0} duplicates removed</small></span><a href={`${base}/api/v1/jobs/${jobId}/report`}>View report <Icon name="chevron" size={13}/></a></div>}
+            <section className="table-section"><div className="table-heading"><div><span className="overline">{isCleaned ? "CLEANED DATA PREVIEW" : "A GLIMPSE INSIDE"}</span><h2>{isCleaned ? "Your rows, after the sweep." : "A few rows from your file."}</h2><p>{isCleaned ? "Your original remains untouched; this is the cleaned output." : "This is a preview, not the full dataset."}</p></div>{jobId && <div className="download-actions"><a className="download-button" href={`${base}/api/v1/jobs/${jobId}/download`} onClick={event => { event.preventDefault(); void downloadProtected(`/api/v1/jobs/${jobId}/download`, `cleaned-${filename || "file.csv"}`); }}><Icon name="download" size={16}/> Cleaned CSV</a><a className="report-link" href={`${base}/api/v1/jobs/${jobId}/report/download`} onClick={event => { event.preventDefault(); void downloadProtected(`/api/v1/jobs/${jobId}/report/download`, `the-sweep-report-${jobId}.pdf`); }}>Download report <Icon name="arrow" size={13}/></a></div>}</div>
+              {report && <div className="report-strip"><span className="report-check"><Icon name="check" size={14}/></span><span><b>Cleaning report ready</b><small>{report.changes?.missing_values_filled ?? 0} values filled · {report.changes?.rows_removed ?? 0} empty rows removed · {report.changes?.duplicates_removed ?? 0} duplicates removed</small></span><a href="#report-detail">View report <Icon name="chevron" size={13}/></a></div>}
               <div className="data-table-wrap">{rows.length ? <table className="data-table"><thead><tr><th className="row-number">#</th>{columns.map((column: string) => <th key={column}>{column}<span className="column-type">{typeof rows[0]?.[column] === "number" ? "123" : "Aa"}</span></th>)}</tr></thead><tbody>{rows.map((row: Json, rowIndex: number) => <tr key={rowIndex}><td className="row-number">{preview?.comparison_rows?.[rowIndex]?.source_row != null ? Number(preview.comparison_rows[rowIndex].source_row) + 1 : (page - 1) * 8 + rowIndex + 1}</td>{columns.map((column: string) => { const value = row[column]; const missing = value == null || value === ""; return <td key={column}>{missing ? <span className="missing-value">— empty —</span> : String(value)}</td>; })}</tr>)}</tbody></table> : <div className="empty-table">No preview rows to show.</div>}</div>
               <div className="table-footer"><span>Showing {rows.length ? `${(page - 1) * 8 + 1}–${(page - 1) * 8 + rows.length}` : 0} of {Number(preview?.total_rows ?? analysis.rows).toLocaleString()} rows</span><div className="pagination"><button onClick={() => void loadPage(Math.max(1, page - 1))} disabled={page <= 1 || busy}>‹</button><span>Page {page}</span><button onClick={() => void loadPage(page + 1)} disabled={!preview || (page * 8 >= Number(preview.total_rows)) || busy}>›</button></div></div>
             </section>
 
-            {report && <section className="report-detail"><div className="report-detail-heading"><div><span className="overline">THE SWEEP REPORT</span><h2>What changed — and why.</h2><p>A clear record of what the backend did to your copy.</p></div><span className="report-ready"><Icon name="check" size={14}/> VALIDATED</span></div><div className="report-stats">{[["Rows removed", report.changes?.rows_removed ?? 0], ["Columns removed", report.changes?.columns_removed ?? 0], ["Whitespace trimmed", report.changes?.values_trimmed ?? 0], ["Formula cells protected", report.changes?.formula_cells_protected ?? 0], ["Numeric values converted", Object.values(report.changes?.numeric_values_converted || {}).reduce((sum: number, n: any) => sum + Number(n), 0)], ["Date values normalized", Object.values(report.changes?.dates_normalized || {}).reduce((sum: number, n: any) => sum + Number(n), 0)]].map(([label, value]) => <div className="report-stat" key={String(label)}><span>{label}</span><b>{Number(value).toLocaleString()}</b></div>)}</div>{report.changes?.missing_values_handling && <div className="fill-audit"><h3>Missing value decisions</h3>{Object.entries(report.changes.missing_values_handling).map(([column, item]: [string, any]) => <div className="fill-audit-row" key={column}><b>{column}</b><span>{item.strategy.replaceAll("_", " ")}</span><span>{item.values_filled || 0} filled</span>{item.fill_value != null && <small>with {String(item.fill_value)}</small>}</div>)}</div>}{report.warnings?.length > 0 && <div className="warnings-list"><b>Notes from the cleaning process</b>{report.warnings.map((warning: string, index: number) => <p key={index}><Icon name="info" size={14}/>{warning}</p>)}</div>}{report.changes?.audit_events_truncated > 0 && <p className="audit-note">Audit detail is capped at 500 events. {report.changes.audit_events_truncated} additional events are summarized in the report totals.</p>}</section>}
+            {report && <section id="report-detail" className="report-detail"><div className="report-detail-heading"><div><span className="overline">THE SWEEP REPORT</span><h2>What changed — and why.</h2><p>A clear record of what the backend did to your copy.</p></div><span className="report-ready"><Icon name="check" size={14}/> VALIDATED</span></div><div className="report-stats">{[["Rows removed", report.changes?.rows_removed ?? 0], ["Columns removed", report.changes?.columns_removed ?? 0], ["Whitespace trimmed", report.changes?.values_trimmed ?? 0], ["Formula cells protected", report.changes?.formula_cells_protected ?? 0], ["Numeric values converted", Object.values(report.changes?.numeric_values_converted || {}).reduce((sum: number, n: any) => sum + Number(n), 0)], ["Date values normalized", Object.values(report.changes?.dates_normalized || {}).reduce((sum: number, n: any) => sum + Number(n), 0)]].map(([label, value]) => <div className="report-stat" key={String(label)}><span>{label}</span><b>{Number(value).toLocaleString()}</b></div>)}</div>{report.changes?.missing_values_handling && <div className="fill-audit"><h3>Missing value decisions</h3>{Object.entries(report.changes.missing_values_handling).map(([column, item]: [string, any]) => <div className="fill-audit-row" key={column}><b>{column}</b><span>{item.strategy.replaceAll("_", " ")}</span><span>{item.values_filled || 0} filled</span>{item.fill_value != null && <small>with {String(item.fill_value)}</small>}</div>)}</div>}{report.warnings?.length > 0 && <div className="warnings-list"><b>Notes from the cleaning process</b>{report.warnings.map((warning: string, index: number) => <p key={index}><Icon name="info" size={14}/>{warning}</p>)}</div>}{report.changes?.audit_events_truncated > 0 && <p className="audit-note">Audit detail is capped at 500 events. {report.changes.audit_events_truncated} additional events are summarized in the report totals.</p>}</section>}
 
             {report && <QualityScoreCard report={report} />}
           </>}
