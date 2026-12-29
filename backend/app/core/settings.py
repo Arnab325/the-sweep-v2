@@ -8,7 +8,7 @@
 # class Settings(BaseSettings):
 #     database_url: str
 #     jwt_secret: str
-#     max_file_size_mb: int = Field(default=1024, gt=0)
+#     max_file_size_mb: int = Field(default=50, gt=0)
 #     frontend_origin: str = "http://localhost:3000"
 #     cookie_secure: bool = False
 #     access_token_minutes: int = 15
