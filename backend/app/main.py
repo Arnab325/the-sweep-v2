@@ -26,6 +26,7 @@ from app.services.government_sources import verify_csv_source
 from app.services.data_intelligence import build_data_intelligence
 from app.services.report_generator import generate_pdf_report
 from app.services.askllm import answer_csv_question
+from app.services.supabase_storage import upload_file as upload_to_supabase
 from app.api.auth import router as auth_router
 from app.core.settings import get_settings
 from app.core.database import Base, engine
@@ -432,8 +433,10 @@ async def upload(file: UploadFile = File(...), mode: Literal["automatic", "clean
             cleaning_plan = _propose_cleaning_plan(source_frame, profile(source_frame))
         elif mode == "automatic":
             cleaning_plan = _propose_cleaning_plan(source_frame, analysis)
+        storage_path = f"raw/{file_id}.csv"
+        upload_to_supabase(path, storage_path)
         #Store the file record
-        record = FileRecord(file_id, filename, size, path, analysis=analysis, cleaning_plan=cleaning_plan, workflow_mode=mode)
+        record = FileRecord(file_id, filename, size, path, storage_path=storage_path, analysis=analysis, cleaning_plan=cleaning_plan, workflow_mode=mode)
         files[file_id] = record
         logger.info("upload_completed file_id=%s size=%s", file_id, size)
         status = "analyzed" if mode == "analysis_only" else "awaiting_consent"
@@ -756,3 +759,5 @@ def download(job_id: str):
 # Set-Location .\backend
 # uv venv --python 3.13 .venv
 # uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+# cd "C:\Users\monda\Downloads\The Sweepv2\backend"
+# .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload

@@ -9,6 +9,7 @@ class FileRecord:
     filename: str
     size: int
     path: Path
+    storage_path: str | None = None
     cleaned_path: Path | None = None
     analysis: dict[str, Any] = field(default_factory=dict)
     cleaning_plan: dict[str, Any] = field(default_factory=dict)

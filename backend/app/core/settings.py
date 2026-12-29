@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     refresh_token_days: int = 7
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_storage_bucket: str = "sweep-files"
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",
         env_file_encoding="utf-8",
