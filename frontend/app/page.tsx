@@ -315,6 +315,11 @@ async function acceptFile(nextFile?: File) {
     return;
   }
 
+  if (nextFile.size > 50 * 1024 * 1024) {
+    setError("The CSV file exceeds the 50 MB limit. Choose a smaller file.");
+    return;
+  }
+
   resetWorkspace();
 
   setFile(nextFile);
@@ -669,7 +674,7 @@ function onDrop(
                   <input ref={inputRef} type="file" accept=".csv,text/csv" hidden onChange={(event: ChangeEvent<HTMLInputElement>) => { const selected = event.target.files?.[0]; event.target.value = ""; void acceptFile(selected); }}/>
                   <div className="upload-art"><span className="art-ring ring-one"/><span className="art-ring ring-two"/><span className="upload-icon"><Icon name={busy ? "spark" : "upload"} size={23}/></span><span className="art-spark">✳</span></div>
                   <div className="drop-copy"><h3>{busy ? "Reading your file…" : "Drop your CSV right here"}</h3><p>{busy ? "A quick look at the structure and data quality." : <>or <span>browse files</span> from your computer</>}</p></div>
-                  <div className="drop-meta"><span><i className="file-mark">CSV</i> .csv files</span><span className="meta-divider"/><span>Up to 1 GB</span></div>
+                  <div className="drop-meta"><span><i className="file-mark">CSV</i> .csv files</span><span className="meta-divider"/><span>Up to 50 MB</span></div>
                 </div>
                 <div className="upload-footnote"><Icon name="info" size={15}/> Your original upload is preserved. Nothing is cleaned until you approve the proposed changes.</div>
               </>
