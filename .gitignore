@@ -1,0 +1,43 @@
+# Local environment files
+**/.env
+**/.env.*
+!**/.env.example
+
+# Python environments and generated files
+venv/
+**/venv/
+**/.venv/
+**/.venv-*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend dependencies and build output
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# Local databases and generated application data
+*.db
+*.sqlite
+*.sqlite3
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/processed/*
+!backend/processed/.gitkeep
+backend/reports/*
+!backend/reports/.gitkeep
+backend/storage/*
+!backend/storage/.gitkeep
+
+# Local caches and temporary files
+.pnpm-store/
+.tmp/
+backend/.tmp/
+*.log
+.DS_Store
+Thumbs.db

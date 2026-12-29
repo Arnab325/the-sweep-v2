@@ -1,0 +1,13 @@
+Endpoint	                                    What it does	                                                Main helpers involved
+GET /api/v1/health	                            Checks whether the API is running.	                            None of the four services directly
+POST /api/v1/files/upload	                    Saves, profiles, and registers a CSV.	                        read_csv, profile, build_charts, FileRecord
+GET /api/v1/files/{file_id}	                    Retrieves basic file information and status.	                get_file, FileRecord
+GET /api/v1/files/{file_id}/analysis	        Returns saved analysis and cleaning plan.	                    get_file
+POST /api/v1/files/{file_id}/model-plan	        Builds a user-selected modeling plan; does not train a model.	read_csv, profile, _create_model_plan
+POST /api/v1/files/{file_id}/clean	            Validates approval and starts cleaning.	                        automatic_missing_value_rules, _run_cleaning
+GET /api/v1/jobs/{job_id}	                    Returns job status and any recorded error.	                    jobs, JobRecord
+GET /api/v1/jobs/{job_id}/report	            Returns the stored report.	                                    jobs
+GET /api/v1/jobs/{job_id}/preview	            Compares original and cleaned rows and shows recorded changes.	read_csv, jobs, _same_value, _json_safe
+GET /api/v1/jobs/{job_id}/download	            Downloads the cleaned CSV.	                                    jobs, FileResponse
+GET /api/v1/jobs/{job_id}/report/download	    Downloads the JSON report.	                                    jobs, FileResponse
+GET /api/v1/files/{file_id}/preview	            Returns a paginated preview of the original or cleaned CSV.	    read_csv, get_file

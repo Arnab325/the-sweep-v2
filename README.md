@@ -80,4 +80,3 @@ See `backend/.env.example` for API configuration. The API uses local filesystem 
 ## Frontend and backend connection
 
 The frontend uses a same-origin Next.js rewrite for local backend requests. If you deploy the frontend and backend separately, set `API_PROXY_TARGET` to an address reachable from the Next.js server. For a direct browser connection, configure `NEXT_PUBLIC_API_BASE_URL` and the backend's allowed CORS origin. See `frontend/README.md` for details.
-

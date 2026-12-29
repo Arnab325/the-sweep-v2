@@ -1,0 +1,758 @@
+from pathlib import Path
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+import json
+import logging
+import math
+import uuid
+from typing import Literal
+
+import pandas as pd
+from fastapi import FastAPI, File, Form, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import FileResponse, JSONResponse
+
+from app.core.errors import api_error
+from app.core.logging import configure_logging
+from app.services.cleaner import automatic_missing_value_rules, clean_dataframe
+from app.services.csv_service import profile, read_csv
+from app.services.registry import FileRecord, JobRecord, files, jobs
+from app.services.visualizations import build_charts
+from app.services.government_sources import verify_csv_source
+from app.services.data_intelligence import build_data_intelligence
+from app.services.report_generator import generate_pdf_report
+from app.services.askllm import answer_csv_question
+from app.api.auth import router as auth_router
+from app.core.settings import get_settings
+from app.core.database import Base, engine
+from app.models.user import User
+from app.models.auth_session import AuthSession
+
+configure_logging()
+logger = logging.getLogger("the_sweep")
+settings = get_settings()
+for directory in (settings.upload_dir, settings.processed_dir, settings.report_dir): directory.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="The Sweep API", description="CSV profiling, cleaning, validation, reporting, and download API.", version="1.0.0")
+
+Base.metadata.create_all(bind=engine)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
+)
+
+app.include_router(auth_router)
+
+
+class CleaningRequest(BaseModel):
+    """Explicit user approval and optional overrides for the proposed cleaning plan."""
+    model_config = ConfigDict(extra="forbid")
+    consent: bool = Field(description="Must be true to start modifying/cleaning the uploaded data.")
+    operations: dict[str, bool] | None = Field(default=None, description="Optional per-operation approvals. Omitted operations use the proposed plan.")
+    missing_values: dict[str, str] | None = Field(default=None, description="Optional per-column overrides, keyed by normalized column name. Strategies: median, mean, mode, keep, drop_rows, or fill:<value>.")
+    numeric_columns: list[str] = Field(default_factory=list, description="Optional normalized column names to parse as numbers.")
+    date_columns: list[str] = Field(default_factory=list, description="Optional normalized column names to parse as UTC dates.")
+
+
+class ModelPlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_column: str = Field(description="The dependent variable Y selected by the user.")
+    feature_columns: list[str] = Field(description="Independent variables X selected by the user.")
+    task_type: Literal["auto", "classification", "regression"] = "auto"
+
+
+class AskLLMMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    # The service trims history before sending; permit longer prior answers here.
+    content: str = Field(max_length=12000)
+
+
+class AskLLMRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    history: list[AskLLMMessage] = Field(default_factory=list, max_length=8)
+
+
+@app.exception_handler(Exception)
+async def internal_error_handler(request, exc):
+    logger.exception("Unhandled request error")
+    return JSONResponse(status_code=500, content={"success": False, "error": {"code": "INTERNAL_ERROR", "message": "An internal error occurred."}})
+
+
+def get_file(file_id: str) -> FileRecord:
+    record = files.get(file_id)
+    if record is None: raise api_error(404, "FILE_NOT_FOUND", "The requested file was not found.")
+    return record
+
+
+def _model_guidance(analysis: dict) -> dict:
+    numeric = list(analysis["numeric_statistics"])
+    categorical = [name for name in analysis["column_names"] if name not in numeric]
+    candidates = (numeric + categorical)[:12]
+    return {
+        "status": "target_required",
+        "message": "No prediction model was run. Choose a target column and define the question to identify a suitable model.",
+        "target_column_candidates": candidates,
+        "recommendations": [
+            {"problem": "numeric target (regression)", "starting_algorithms": ["Linear/Elastic Net Regression", "Random Forest Regressor", "Gradient Boosting"], "when_to_use": "Predict a continuous value; compare a simple baseline with tree-based models."},
+            {"problem": "categorical target (classification)", "starting_algorithms": ["Logistic Regression", "Random Forest Classifier", "Gradient Boosting"], "when_to_use": "Predict a category; evaluate with a class-aware metric if classes are imbalanced."},
+            {"problem": "no target column", "starting_algorithms": ["PCA", "K-means clustering"], "when_to_use": "Explore structure without known labels; scale numeric features and validate whether the groups are useful."},
+        ],
+        "limitations": "Recommendations are general starting points based on common tabular-data tasks, not a model selection result. Exclude identifiers and data leakage, define the prediction time horizon, and validate on held-out data before use."
+    }
+
+
+def _propose_cleaning_plan(frame: pd.DataFrame, analysis: dict) -> dict:
+    normalized_names = _normalized_column_names([str(column) for column in frame.columns])
+    missing_recommendations = []
+    for source_name, clean_name in zip(frame.columns, normalized_names):
+        count = int(analysis["missing_values"].get(str(source_name), 0))
+        if not count or str(source_name) in analysis.get("empty_columns", []):
+            continue
+        series = frame[source_name]
+        missing_percent = round(100 * count / max(1, len(frame)), 1)
+        valid = series.dropna()
+        if count / max(1, len(frame)) > 0.5 or len(valid) < 2:
+            strategy, fill_value = "keep", None
+            why = "More than half the rows are missing or fewer than two values are observed; imputing could invent too much data."
+        elif pd.api.types.is_numeric_dtype(series):
+            finite = pd.to_numeric(series, errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
+            strategy, fill_value = "median", _json_safe(finite.median() if finite.notna().any() else None)
+            why = "Median is less affected by extreme numeric values than the mean."
+        else:
+            strategy, fill_value = "mode", _json_safe(series.mode().iloc[0]) if not series.mode().empty else None
+            why = "Mode preserves the most common observed category; check that it does not distort a rare class."
+        missing_recommendations.append({
+            "column": clean_name, "source_column": str(source_name), "missing_count": count,
+            "missing_percent": missing_percent, "recommended_strategy": strategy,
+            "proposed_fill_value": fill_value, "why": why,
+            "risk": "high" if missing_percent > 50 else ("medium" if missing_percent >= 20 else "low"),
+            "choices": ["median", "mean", "mode", "keep", "drop_rows", "fill:<value>"],
+        })
+    return {
+        "requires_consent": True,
+        "operations": [
+            {"id": "remove_empty_rows", "recommended": True, "affected": analysis["empty_rows"], "description": "Remove rows where every cell is blank."},
+            {"id": "remove_empty_columns", "recommended": True, "affected": len(analysis["empty_columns"]), "description": "Remove columns where every cell is blank."},
+            {"id": "remove_duplicates", "recommended": True, "affected": analysis["duplicate_rows"], "description": "Keep the first copy of each fully duplicated row."},
+            {"id": "trim_whitespace", "recommended": True, "affected": _whitespace_count(frame), "description": "Trim leading and trailing whitespace from text values."},
+            {"id": "normalize_column_names", "recommended": True, "affected": len(frame.columns), "description": "Convert headers to lowercase snake_case; add suffixes to preserve duplicate headers."},
+            {"id": "protect_formula_injection", "recommended": True, "affected": _formula_like_count(frame), "description": "Prefix spreadsheet-formula-like text with an apostrophe to prevent execution when opened in spreadsheet software."},
+        ],
+        "missing_values": missing_recommendations,
+        "type_conversions": _propose_type_conversions(frame, normalized_names),
+        "confirmation_text": "Review the proposed changes and missing-value strategies. Send consent=true to proceed; you may override any operation or strategy in the request.",
+    }
+
+
+def _propose_type_conversions(frame: pd.DataFrame, normalized_names: list[str]) -> dict:
+    numeric_candidates = []
+    date_candidates = []
+    for source_name, clean_name in zip(frame.columns, normalized_names):
+        series = frame[source_name].dropna().astype("string")
+        if series.empty or pd.api.types.is_numeric_dtype(frame[source_name]):
+            continue
+        numeric_values = pd.to_numeric(series.str.replace(r"[$,]", "", regex=True), errors="coerce")
+        numeric_confidence = float(numeric_values.notna().mean())
+        if numeric_confidence >= 0.9:
+            numeric_candidates.append({"column": clean_name, "source_column": str(source_name), "confidence": round(numeric_confidence, 2), "converted_count": int(numeric_values.notna().sum()), "action_requires_consent": True})
+        # Pure numeric text should not also be advertised as a date candidate.
+        date_name_hint = any(token in str(source_name).lower() for token in ("date", "time", "timestamp"))
+        date_shape_confidence = float(series.str.contains(r"\d.*[-/:T]|[-/:T].*\d", case=False, regex=True).mean())
+        if numeric_confidence < 0.9 and (date_name_hint or date_shape_confidence >= 0.8):
+            date_values = pd.to_datetime(series, errors="coerce", utc=True)
+            date_confidence = float(date_values.notna().mean())
+            if date_confidence >= 0.8:
+                date_candidates.append({"column": clean_name, "source_column": str(source_name), "confidence": round(date_confidence, 2), "converted_count": int(date_values.notna().sum()), "action_requires_consent": True})
+    return {"numeric_candidates": numeric_candidates, "date_candidates": date_candidates,
+            "note": "These are heuristic suggestions. Select columns explicitly; conversion can turn unparseable values into missing values."}
+
+
+def _normalized_column_name(value: str) -> str:
+    import re
+    return re.sub(r"[^a-zA-Z0-9]+", "_", str(value).strip()).strip("_").lower() or "column"
+
+
+def _normalized_column_names(values: list[str]) -> list[str]:
+    names: list[str] = []
+    for value in values:
+        base = _normalized_column_name(value)
+        candidate, suffix = base, 2
+        while candidate in names:
+            candidate = f"{base}_{suffix}"; suffix += 1
+        names.append(candidate)
+    return names
+
+
+def _json_safe(value):
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "item"):
+        return _json_safe(value.item())
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, (str, int, float, bool)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        return value
+    return str(value)
+
+
+def _whitespace_count(frame: pd.DataFrame) -> int:
+    return sum(int(series.astype("string").ne(series.astype("string").str.strip()).sum()) for _, series in frame.select_dtypes(include=["object", "string"]).items())
+
+
+def _formula_like_count(frame: pd.DataFrame) -> int:
+    count = 0
+    for _, series in frame.select_dtypes(include=["object", "string"]).items():
+        count += int(series.astype("string").str.match(r"^[\s]*[=+@\-]", na=False).sum())
+    return count
+
+
+def _same_value(left, right) -> bool:
+    try:
+        left_missing, right_missing = bool(pd.isna(left)), bool(pd.isna(right))
+        if left_missing or right_missing:
+            return left_missing and right_missing
+    except (TypeError, ValueError):
+        pass
+    if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
+        return float(left) == float(right)
+    return str(left) == str(right)
+
+
+def _create_model_plan(analysis: dict, request: ModelPlanRequest) -> dict:
+    columns = set(analysis["column_names"])
+    if request.target_column not in columns:
+        raise api_error(422, "INVALID_MODEL_COLUMNS", "The target column was not found in the uploaded dataset.")
+    if not request.feature_columns:
+        raise api_error(422, "INVALID_MODEL_COLUMNS", "Select at least one independent feature column.")
+    unknown = set(request.feature_columns) - columns
+    if unknown:
+        raise api_error(422, "INVALID_MODEL_COLUMNS", f"Unknown feature column: {sorted(unknown)[0]}.")
+    if request.target_column in request.feature_columns:
+        raise api_error(422, "INVALID_MODEL_COLUMNS", "The target column cannot also be an input feature.")
+    if len(set(request.feature_columns)) != len(request.feature_columns):
+        raise api_error(422, "INVALID_MODEL_COLUMNS", "Feature columns must not be repeated.")
+    if request.task_type == "auto":
+        target_is_numeric = request.target_column in analysis["numeric_statistics"]
+        distinct = analysis["unique_values"].get(request.target_column, 0)
+        task = "regression" if target_is_numeric and distinct > 12 else "classification"
+    else:
+        task = request.task_type
+    quality = analysis.get("column_quality", {})
+    identifiers = set(analysis.get("identifier_candidates", []))
+    constants = set(analysis.get("constant_columns", []))
+    leakage_names = {item["column"] for item in analysis.get("possible_leakage_columns", [])}
+    warnings: list[dict] = []
+    for feature in request.feature_columns:
+        if feature in identifiers:
+            warnings.append({"column": feature, "code": "POSSIBLE_IDENTIFIER", "message": "This may be an identifier; using it as a feature can cause memorization and poor generalization."})
+        if feature in constants:
+            warnings.append({"column": feature, "code": "CONSTANT_FEATURE", "message": "This column has no observed variation and is unlikely to help a model."})
+        if quality.get(feature, {}).get("missing_percent", 0) >= 50:
+            warnings.append({"column": feature, "code": "HIGH_MISSINGNESS", "message": "At least half this feature is missing; compare excluding it with training-fold imputation."})
+        if feature in leakage_names:
+            warnings.append({"column": feature, "code": "POSSIBLE_TARGET_LEAKAGE", "message": "The column name may indicate an outcome or future-derived value. Verify it is known at prediction time."})
+    target_missing = quality.get(request.target_column, {}).get("missing_percent", 0)
+    if target_missing:
+        warnings.append({"column": request.target_column, "code": "MISSING_TARGET", "message": "Rows with missing target labels generally cannot be used for supervised training; define how they should be handled."})
+    if analysis["rows"] < 50:
+        warnings.append({"code": "SMALL_DATASET", "message": "The dataset has fewer than 50 rows; validation scores may be unstable."})
+    target_is_numeric = request.target_column in analysis["numeric_statistics"]
+    if task == "regression" and not target_is_numeric:
+        warnings.append({"column": request.target_column, "code": "TASK_TYPE_MISMATCH", "message": "The selected target is not inferred as numeric; confirm regression is appropriate or select classification."})
+    if task == "classification" and target_is_numeric and analysis["unique_values"].get(request.target_column, 0) > 50:
+        warnings.append({"column": request.target_column, "code": "TASK_TYPE_MISMATCH", "message": "The numeric target has many unique values; confirm classification is intended rather than regression."})
+    if task == "regression":
+        algorithms = ["DummyRegressor baseline", "Ridge Regression baseline", "Random Forest Regressor"]
+        metrics = ["MAE", "RMSE", "R²"]
+    else:
+        algorithms = ["DummyClassifier baseline", "Logistic Regression baseline", "Random Forest Classifier"]
+        metrics = ["F1", "balanced accuracy", "precision/recall", "ROC-AUC when appropriate"]
+    return {
+        "status": "user_selected_plan", "target": {"column": request.target_column, "role": "dependent variable (Y)", "inferred_type": quality.get(request.target_column, {}).get("inferred_type"), "missing_percent": target_missing},
+        "features": [{"column": column, "role": "independent variable (X)", "inferred_type": quality.get(column, {}).get("inferred_type"), "missing_percent": quality.get(column, {}).get("missing_percent", 0)} for column in request.feature_columns],
+        "task_type": task, "suggested_baseline_algorithms": algorithms, "evaluation_metrics": metrics,
+        "preprocessing_suggestions": ["Fit imputers and encoders using training data only to prevent leakage.", "One-hot encode categorical features; scale numeric features for linear models.", "Exclude identifiers and any information unavailable at prediction time unless there is a clear reason to keep it."],
+        "validation_suggestion": "Use a held-out test set; stratify classification splits when class counts allow. If predicting future observations, use a time-based split instead of a random split." if analysis.get("potential_date_columns") else "Use a held-out test set; stratify classification splits when class counts allow.",
+        "warnings": warnings, "model_trained": False,
+        "notice": "This is a planning aid only. It does not select X/Y automatically, fit a model, or establish that predictions are valid.",
+    }
+
+
+def _run_cleaning(record: FileRecord, *, operations: dict[str, bool], missing_values: dict[str, str], numeric_columns: list[str], date_columns: list[str]) -> tuple[JobRecord, dict]:
+    job_id = str(uuid.uuid4()); job = JobRecord(job_id, record.file_id, "processing"); jobs[job_id] = job
+    logger.info("cleaning_started file_id=%s job_id=%s", record.file_id, job_id)
+    output: Path | None = None
+    try:
+        original = read_csv(str(record.path)); before = profile(original)
+        options = {**operations, "missing_values": missing_values, "numeric_columns": numeric_columns, "date_columns": date_columns}
+        result, changes, warnings = clean_dataframe(original, options)
+        job.source_row_indices = [int(index) for index in result.index]
+        output = settings.processed_dir / f"{job_id}.csv"; result.to_csv(output, index=False)
+        checked = read_csv(str(output))
+        if list(result.columns) != list(checked.columns) or len(result) != len(checked):
+            raise ValueError("Output validation did not preserve table structure.")
+        after = profile(checked)
+        report = {
+            "file_id": record.file_id, "job_id": job_id,
+            "before": {"rows": before["rows"], "columns": before["columns"], "missing_values": sum(before["missing_values"].values()), "duplicates": before["duplicate_rows"], "empty_rows": before["empty_rows"], "empty_columns": len(before["empty_columns"])},
+            "after": {"rows": after["rows"], "columns": after["columns"], "missing_values": sum(after["missing_values"].values()), "duplicates": after["duplicate_rows"], "empty_rows": after["empty_rows"], "empty_columns": len(after["empty_columns"])},
+            "changes": changes, "warnings": warnings,
+            "approved_cleaning_plan": {"operations": operations, "missing_values": missing_values, "numeric_columns": numeric_columns, "date_columns": date_columns, "consent": True},
+            "validation": {"csv_readable": True, "columns_preserved": list(result.columns) == list(checked.columns), "row_count_preserved_after_write": len(result) == len(checked), "original_preserved": record.path.exists()},
+        }
+        if record.workflow_mode == "clean_only":
+            report["cleaning_summary"] = {
+                "missing_before_by_column": before["missing_values"],
+                "missing_after_by_column": after["missing_values"],
+                "fixed_by_column": changes.get("missing_values_handling", {}),
+                "rows_removed": changes.get("rows_removed", 0) + changes.get("rows_removed_for_missing_values", 0),
+                "columns_removed": changes.get("columns_removed", 0),
+                "duplicates_removed": changes.get("duplicates_removed", 0),
+                "values_trimmed": changes.get("values_trimmed", 0),
+            }
+        else:
+            report["analysis"] = {**before, "visualizations": build_charts(original, before)}
+            report["after_analysis"] = {**after, "visualizations": build_charts(checked, after)}
+            report["algorithm_guidance"] = _model_guidance(before)
+        report_path = settings.report_dir / f"{job_id}.json"
+        report_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        record.cleaned_path = output; job.output_path = output; job.report = report; job.status = "completed"
+    except Exception:
+        job.status = "failed"; job.error = "Cleaning or validation failed."
+        if output is not None:
+            output.unlink(missing_ok=True)
+        logger.exception("cleaning_failed job_id=%s", job_id)
+        raise
+    logger.info("cleaning_completed job_id=%s", job_id)
+    return job, report
+
+
+@app.get("/api/v1/health", tags=["health"])
+def health(): return {"status": "ok", "service": "the-sweep"}
+
+@app.post(
+    "/api/v1/source/check",
+    tags=["source verification"],
+    summary="Analyze CSV government provenance",
+)
+async def check_csv_source(
+    file: UploadFile = File(...),
+):
+    filename = (
+        file.filename or "upload.csv"
+    ).replace("\\", "/").rsplit("/", 1)[-1]
+
+    if Path(filename).suffix.lower() != ".csv":
+        raise api_error(
+            400,
+            "INVALID_FILE_TYPE",
+            "Only .csv files are accepted.",
+        )
+
+    content = await file.read()
+
+    if not content:
+        raise api_error(
+            400,
+            "EMPTY_CSV",
+            "The uploaded CSV is empty.",
+        )
+
+    if len(content) > settings.max_file_size_mb * 1024 * 1024:
+        raise api_error(
+            413,
+            "FILE_TOO_LARGE",
+            "The uploaded CSV exceeds the configured size limit.",
+        )
+
+    verification = verify_csv_source(
+        content,
+        filename=filename,
+    )
+
+    return {
+        "filename": filename,
+        "source_verification": verification,
+
+        # Only completely unverified datasets
+        # require the existing confirmation popup.
+        "requires_confirmation": (
+            verification["status"] == "unverified"
+        ),
+    }
+@app.post("/api/v1/files/upload", tags=["files"], summary="Upload a CSV")
+async def upload(file: UploadFile = File(...), mode: Literal["automatic", "clean_only", "analysis_only"] = Form("automatic")):
+    logger.info("upload_started")
+    filename = (file.filename or "upload.csv").replace("\\", "/").rsplit("/", 1)[-1]
+    if Path(filename).suffix.lower() != ".csv":
+        raise api_error(400, "INVALID_FILE_TYPE", "Only .csv files are accepted.")
+    file_id = str(uuid.uuid4()); path = settings.upload_dir / f"{file_id}.csv"; size = 0
+    try:
+        with path.open("wb") as target:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > settings.max_file_size_mb * 1024 * 1024: raise api_error(413, "FILE_TOO_LARGE", "The uploaded file exceeds the configured size limit.")
+                target.write(chunk)
+        if size == 0: raise api_error(400, "EMPTY_CSV", "The uploaded CSV is empty.")
+        try: source_frame = read_csv(str(path))
+        except Exception as exc: raise api_error(400, "INVALID_CSV", "The uploaded file could not be parsed as a CSV.") from exc
+        analysis = profile(source_frame)
+        verification = verify_csv_source(
+                    path.read_bytes(),
+                    filename=filename,
+                )
+
+        analysis["provenance"] = verification
+        intelligence = build_data_intelligence(
+            source_frame,
+            filename=filename,
+        )
+        analysis["data_intelligence"] = intelligence
+        cleaning_plan = {}
+        if mode != "clean_only":
+            analysis["visualizations"] = build_charts(source_frame, analysis)
+        if mode == "clean_only":
+            analysis = {key: analysis[key] for key in ("rows", "columns", "missing_values", "duplicate_rows", "empty_rows", "empty_columns")}
+            cleaning_plan = _propose_cleaning_plan(source_frame, profile(source_frame))
+        elif mode == "automatic":
+            cleaning_plan = _propose_cleaning_plan(source_frame, analysis)
+        #Store the file record
+        record = FileRecord(file_id, filename, size, path, analysis=analysis, cleaning_plan=cleaning_plan, workflow_mode=mode)
+        files[file_id] = record
+        logger.info("upload_completed file_id=%s size=%s", file_id, size)
+        status = "analyzed" if mode == "analysis_only" else "awaiting_consent"
+        return {"file_id": file_id, 
+                "filename": filename,
+                "size": size, "mode": mode,
+                "status": status,
+                "analysis": analysis,
+                "cleaning_plan": record.cleaning_plan or None}  
+    except Exception:
+        if file_id not in files:
+            path.unlink(missing_ok=True)
+        raise
+
+@app.get("/api/v1/files/{file_id}", tags=["files"])
+def file_info(file_id: str):
+    record = get_file(file_id)
+    status = "cleaned" if record.cleaned_path else ("analyzed" if record.workflow_mode == "analysis_only" else "awaiting_consent")
+    return {"file_id": record.file_id, "filename": record.filename, "size": record.size, "mode": record.workflow_mode, "status": status}
+
+
+@app.post("/api/v1/files/{file_id}/analyze", tags=["analysis"])
+def analyze(file_id: str):
+    record = get_file(file_id); logger.info("analysis_started file_id=%s", file_id)
+    result = dict(record.analysis); result["file_id"] = file_id
+    logger.info("analysis_completed file_id=%s", file_id); return result
+
+
+@app.get("/api/v1/files/{file_id}/analysis", tags=["analysis"], summary="Get the upload analysis and proposed consent plan")
+def get_analysis(file_id: str):
+    record = get_file(file_id)
+    return {"file_id": file_id, "analysis": record.analysis, "cleaning_plan": record.cleaning_plan}
+
+
+@app.get("/api/v1/llm/status", tags=["AskLLM"])
+def askllm_status():
+    configured = bool(settings.groq_api_key.strip())
+    return {"configured": configured, "provider": "Groq" if configured else None}
+
+
+@app.post("/api/v1/files/{file_id}/ask", tags=["AskLLM"], summary="Ask a question about an uploaded CSV")
+async def ask_file(file_id: str, request: AskLLMRequest):
+    record = get_file(file_id)
+    api_key = settings.groq_api_key.strip()
+    model = settings.groq_model
+    if not api_key:
+        raise api_error(503, "ASKLLM_NOT_CONFIGURED", "AskLLM is not configured yet. Add GROQ_API_KEY to the backend .env file and restart the backend.")
+
+    try:
+        frame = read_csv(str(record.path))
+        result = await answer_csv_question(
+            frame,
+            request.question.strip(),
+            [message.model_dump() for message in request.history],
+            api_key,
+            model,
+        )
+    except RuntimeError as exc:
+        raise api_error(502, "ASKLLM_REQUEST_FAILED", str(exc)) from exc
+
+    return result
+
+
+@app.get(
+    "/api/v1/files/{file_id}/intelligence",
+    tags=["intelligence"],
+    summary="Get advanced dataset intelligence",
+)
+def dataset_intelligence(file_id: str):
+    record = get_file(file_id)
+
+    frame = read_csv(str(record.path))
+
+    intelligence = build_data_intelligence(
+        frame,
+        filename=record.filename,
+    )
+
+    return {
+        "file_id": file_id,
+        "filename": record.filename,
+        "intelligence": intelligence,
+        "provenance": record.analysis.get(
+            "provenance",
+            {},
+        ),
+    }
+@app.get(
+    "/api/v1/files/{file_id}/provenance",
+    tags=["source verification"],
+    summary="Get dataset provenance assessment",
+)
+def dataset_provenance(file_id: str):
+    record = get_file(file_id)
+
+    return {
+        "file_id": file_id,
+        "filename": record.filename,
+        "provenance": record.analysis.get(
+            "provenance",
+            {},
+        ),
+    }
+
+@app.post("/api/v1/files/{file_id}/model-plan", tags=["model-planning"], summary="Build a user-selected X/Y modeling plan")
+def model_plan(file_id: str, request: ModelPlanRequest):
+    record = get_file(file_id)
+    if record.workflow_mode == "clean_only":
+        raise api_error(409, "MODE_NOT_AVAILABLE", "Model planning is not available in clean_only mode. Upload with automatic or analysis_only mode.")
+    full_analysis = profile(read_csv(str(record.path)))
+    plan = _create_model_plan(full_analysis, request)
+    record.model_plan = plan
+    return plan
+
+
+@app.post("/api/v1/files/{file_id}/clean", tags=["cleaning"], summary="Clean a CSV after explicit consent")
+def clean(file_id: str, request: CleaningRequest):
+    record = get_file(file_id)
+    if record.workflow_mode == "analysis_only":
+        raise api_error(409, "CLEANING_NOT_AVAILABLE", "This file was uploaded in analysis_only mode.")
+    if not request.consent:
+        raise api_error(403, "CONSENT_REQUIRED", "Set consent=true after reviewing the proposed cleaning plan.")
+    allowed_operations = {"remove_empty_rows", "remove_empty_columns", "remove_duplicates", "trim_whitespace", "normalize_column_names", "protect_formula_injection"}
+    operations = {item["id"]: item["recommended"] for item in record.cleaning_plan.get("operations", [])}
+    if request.operations:
+        unknown = set(request.operations) - allowed_operations
+        if unknown: raise api_error(422, "INVALID_CLEANING_OPTIONS", f"Unknown cleaning operation: {sorted(unknown)[0]}.")
+        operations.update(request.operations)
+    original = read_csv(str(record.path))
+    normalize_columns = operations.get("normalize_column_names", True)
+    normalized_names = _normalized_column_names([str(column) for column in original.columns])
+    source_by_normalized = dict(zip(normalized_names, [str(column) for column in original.columns]))
+    missing_values = automatic_missing_value_rules(original)
+    numeric_columns = list(request.numeric_columns)
+    date_columns = list(request.date_columns)
+    if len(set(numeric_columns)) != len(numeric_columns) or len(set(date_columns)) != len(date_columns):
+        raise api_error(422, "INVALID_CLEANING_OPTIONS", "Conversion column selections must not contain duplicates.")
+    if set(numeric_columns) & set(date_columns):
+        raise api_error(422, "INVALID_CLEANING_OPTIONS", "A column cannot be selected for both numeric and date conversion.")
+    available_conversions = record.cleaning_plan.get("type_conversions", {})
+    allowed_numeric = {item["column"] for item in available_conversions.get("numeric_candidates", [])}
+    allowed_dates = {item["column"] for item in available_conversions.get("date_candidates", [])}
+    if set(numeric_columns) - allowed_numeric:
+        raise api_error(422, "INVALID_CLEANING_OPTIONS", "A selected numeric conversion column was not suggested or does not exist.")
+    if set(date_columns) - allowed_dates:
+        raise api_error(422, "INVALID_CLEANING_OPTIONS", "A selected date conversion column was not suggested or does not exist.")
+    if not normalize_columns:
+        missing_values = {source_by_normalized.get(key, key): value for key, value in missing_values.items()}
+        numeric_columns = [source_by_normalized.get(key, key) for key in numeric_columns]
+        date_columns = [source_by_normalized.get(key, key) for key in date_columns]
+    for column in numeric_columns:
+        normalized_key = column if normalize_columns else _normalized_column_name(column)
+        if request.missing_values is None or normalized_key not in request.missing_values:
+            missing_values[column] = "median"
+    if request.missing_values is not None:
+        allowed_columns = {item["column"] for item in record.cleaning_plan.get("missing_values", [])}
+        unknown_columns = set(request.missing_values) - allowed_columns
+        if unknown_columns: raise api_error(422, "INVALID_CLEANING_OPTIONS", f"Unknown missing-value column: {sorted(unknown_columns)[0]}.")
+        for strategy in request.missing_values.values():
+            if strategy not in {"median", "mean", "mode", "keep", "drop_rows"} and not strategy.startswith("fill:"):
+                raise api_error(422, "INVALID_CLEANING_OPTIONS", f"Unsupported missing-value strategy: {strategy}.")
+        overrides = request.missing_values
+        if not normalize_columns:
+            overrides = {source_by_normalized.get(key, key): value for key, value in overrides.items()}
+        missing_values.update(overrides)
+    try:
+        job, report = _run_cleaning(record, operations=operations, missing_values=missing_values, numeric_columns=numeric_columns, date_columns=date_columns)
+    except Exception as exc:
+        raise api_error(422, "CLEANING_FAILED", "Cleaning or validation failed.") from exc
+    return {"job_id": job.job_id, "file_id": file_id, "status": job.status, "report": report}
+
+
+@app.get("/api/v1/jobs/{job_id}", tags=["jobs"])
+def job_status(job_id: str):
+    job = jobs.get(job_id)
+    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+    return {"job_id": job_id, "file_id": job.file_id, "status": job.status, "error": job.error}
+
+
+@app.get("/api/v1/jobs/{job_id}/report", tags=["jobs"])
+def job_report(job_id: str):
+    job = jobs.get(job_id)
+    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+    return job.report
+
+
+@app.get("/api/v1/jobs/{job_id}/preview", tags=["jobs"], summary="Compare matching original and cleaned rows")
+def job_preview(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100)):
+    job = jobs.get(job_id)
+    if not job:
+        raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+    if job.output_path is None or not job.output_path.exists():
+        raise api_error(404, "FILE_NOT_FOUND", "The cleaned result is not available.")
+    record = get_file(job.file_id)
+    original = read_csv(str(record.path)); cleaned = read_csv(str(job.output_path))
+    start = (page - 1) * page_size; end = min(len(cleaned), start + page_size)
+    report = job.report or {}
+    audit = report.get("changes", {}).get("audit_trail", [])
+    renamed = {event["after"]: event["before"] for event in audit if event.get("action") == "rename_column"}
+    comparison = []
+    for output_index in range(start, end):
+        source_index = job.source_row_indices[output_index]
+        before = original.iloc[source_index]
+        after = cleaned.iloc[output_index]
+        changes = []
+        for column in cleaned.columns:
+            source_column = renamed.get(str(column), str(column))
+            before_value = before.get(source_column)
+            after_value = after.get(column)
+            if not _same_value(before_value, after_value):
+                changes.append({"column_before": source_column, "column_after": str(column), "before": _json_safe(before_value), "after": _json_safe(after_value)})
+        comparison.append({"source_row": source_index, "before": {str(key): _json_safe(value) for key, value in before.items()},
+                           "after": {str(key): _json_safe(value) for key, value in after.items()}, "changed_cells": changes})
+    removed = [event for event in audit if event.get("action") in {"remove_empty_row", "remove_duplicate_row", "drop_row_for_missing_value"}]
+    return {"page": page, "page_size": page_size, "total_cleaned_rows": len(cleaned),
+            "comparison_rows": comparison, "removed_rows_sample": removed[:100],
+            "removed_rows_total": report.get("changes", {}).get("rows_removed", 0) + report.get("changes", {}).get("duplicates_removed", 0) + report.get("changes", {}).get("rows_removed_for_missing_values", 0),
+            "audit_events_total": report.get("changes", {}).get("audit_events_total", len(audit)),
+            "audit_events_truncated": report.get("changes", {}).get("audit_events_truncated", 0),
+            "note": "Comparison rows are matched by their original zero-based CSV data-row index. Removed rows appear in removed_rows_sample."}
+
+
+@app.get(
+    "/api/v1/jobs/{job_id}/report/download",
+    tags=["jobs"],
+)
+def report_download(job_id: str):
+
+    job = jobs.get(job_id)
+
+    if not job:
+        raise api_error(
+            404,
+            "JOB_NOT_FOUND",
+            "The requested job was not found.",
+        )
+
+    json_path = settings.report_dir / f"{job_id}.json"
+
+    if not json_path.exists():
+        raise api_error(
+            404,
+            "JOB_NOT_FOUND",
+            "The report is not available.",
+        )
+
+    try:
+        report = json.loads(
+            json_path.read_text(
+                encoding="utf-8"
+            )
+        )
+
+        record = get_file(job.file_id)
+
+        pdf_path = (
+            settings.report_dir
+            / f"{job_id}.pdf"
+        )
+
+        generate_pdf_report(
+            pdf_path,
+            filename=record.filename,
+            report=report,
+            analysis=record.analysis,
+        )
+
+    except Exception as exc:
+        logger.exception(
+            "report_pdf_generation_failed job_id=%s",
+            job_id,
+        )
+
+        raise api_error(
+            500,
+            "REPORT_GENERATION_FAILED",
+            "The PDF report could not be generated.",
+        ) from exc
+
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=(
+            f"the-sweep-report-{job_id}.pdf"
+        ),
+    )
+
+
+@app.get("/api/v1/files/{file_id}/preview", tags=["files"])
+def preview(file_id: str, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200), cleaned: bool = False):
+    record = get_file(file_id); path = record.cleaned_path if cleaned else record.path
+    if cleaned and path is None: raise api_error(404, "FILE_NOT_FOUND", "No cleaned result is available for this file.")
+    frame = read_csv(str(path)); start = (page - 1) * page_size
+    return {"page": page, "page_size": page_size, "total_rows": len(frame), "columns": list(frame.columns), "rows": frame.iloc[start:start + page_size].astype(object).where(pd.notna(frame.iloc[start:start + page_size]), None).to_dict(orient="records")}
+
+
+@app.get("/api/v1/jobs/{job_id}/download", tags=["jobs"])
+def download(job_id: str):
+    job = jobs.get(job_id)
+    if not job: raise api_error(404, "JOB_NOT_FOUND", "The requested job was not found.")
+    record = get_file(job.file_id)
+    if not job.output_path or not job.output_path.exists(): raise api_error(404, "FILE_NOT_FOUND", "The cleaned CSV is not available.")
+    logger.info("download_requested job_id=%s", job_id)
+    return FileResponse(job.output_path, media_type="text/csv", filename=f"cleaned-{Path(record.filename).name}")
+
+# activate venv for Windows PowerShell -> from project root, run:
+# .\.venv\Scripts\Activate.ps1
+
+#run backend 
+# python -m uvicorn app.main:app --reload
+
+# cd frontend
+# npm install
+# npm run dev
+
+# cd backend
+# uv venv --python 3.13 .venv
+# uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+# uvicorn app.main:app --reload
+# Set-Location .\backend
+# uv venv --python 3.13 .venv
+# uv pip install --python .venv\Scripts\python.exe -r requirements.txt

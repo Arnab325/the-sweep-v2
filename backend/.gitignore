@@ -1,0 +1,13 @@
+.env
+.venv*/
+.tmp/
+*.db
+__pycache__/
+.pytest_cache/
+*.py[cod]
+uploads/*
+processed/*
+reports/*
+!uploads/.gitkeep
+!processed/.gitkeep
+!reports/.gitkeep

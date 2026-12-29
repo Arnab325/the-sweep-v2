@@ -1,0 +1,573 @@
+THE SWEEP - FRONTEND PROCESS GUIDE
+Next.js interface, browser functions, and backend communication
+Prepared: 28 September 2026
+
+This file explains the frontend separately from the backend. It follows the
+browser UI, its React functions and state, and every backend API call the UI
+uses. Detailed server-side logic is documented in
+backend/Backend_Process_Guide.txt.
+
+FRONTEND PROJECT MAP
+2. PROJECT FOLDER MAP
+======================================================================
+
+The Sweep/
+|
++-- README.md
+|     Top-level setup and API overview.
+|
++-- frontend/
+|   |
+|   +-- package.json
+|   |     Next.js, React, and TypeScript dependencies and commands.
+|   +-- pnpm-lock.yaml
+|   |     Locked JavaScript dependency versions.
+|   +-- next.config.ts
+|   |     Next.js configuration.
+|   +-- tsconfig.json
+|   |     TypeScript compiler settings.
+|   +-- app/
+|       +-- layout.tsx
+|       |     Root HTML document, metadata, and global CSS import.
+|       +-- page.tsx
+|       |     Main client page, user interface, application state, API
+|       |     requests, upload, consent, report, preview, and model plan.
+|       +-- globals.css
+|             Visual design, responsive layout, and component styling.
+|   +-- README.md
+|         Frontend run and backend connection instructions.
+|
++-- backend/
+    |
+    +-- app/
+    |   +-- main.py
+    |   |     FastAPI application setup, request models, helper functions,
+    |   |     API endpoints, cleaning orchestration, reports and downloads.
+    |   +-- core/
+    |   |   +-- config.py
+    |   |   |     Settings and environment-variable configuration.
+    |   |   +-- errors.py
+    |   |   |     Standard API error construction.
+    |   |   +-- logging.py
+    |   |         Logging setup.
+    |   +-- services/
+    |       +-- csv_service.py
+    |       |     CSV reading and data profiling.
+    |       +-- cleaner.py
+    |       |     Cleaning operations, missing-value choices and audit log.
+    |       +-- visualizations.py
+    |       |     Backend-generated SVG charts.
+    |       +-- registry.py
+    |             In-memory file and job records.
+    +-- uploads/
+    |     Original uploaded CSVs. The backend uses UUID filenames here.
+    +-- processed/
+    |     Cleaned CSV output files. The original upload is not overwritten.
+    +-- reports/
+    |     JSON cleaning reports written after a successful clean.
+    +-- tests/
+    |   +-- test_api.py
+    |         API and end-to-end backend tests.
+    +-- requirements.txt
+    |     Python package requirements.
+    +-- .env.example
+          Example configuration. Copy to .env if local overrides are needed.
+
+The uploads, processed, and reports folders are created by main.py on startup
+if they do not already exist. The default directory paths are relative to the
+backend process's current working directory, so start Uvicorn from backend/.
+
+
+======================================================================
+3. STARTUP: WHICH FILE RUNS FIRST
+======================================================================
+
+Backend startup command, run with the current folder set to backend/:
+
+  .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+
+Execution sequence:
+
+  1. Python loads Uvicorn.
+  2. Uvicorn imports app.main and looks for the FastAPI object named app.
+  3. main.py imports settings, errors, logging, CSV services, cleaner,
+     in-memory registries, and visualization helpers.
+  4. get_settings() loads configuration from environment variables and, if
+     present in the current working directory, .env.
+  5. main.py creates uploads/, processed/, and reports/ if needed.
+  6. FastAPI is created with title, description, and version metadata.
+  7. CORS middleware is attached. By default it allows the frontend origin
+     http://localhost:3000 and GET/POST requests with Content-Type headers.
+  8. Uvicorn starts listening, by default at http://localhost:8000.
+
+Frontend startup command, run from frontend/ in a separate terminal:
+
+  npm.cmd install
+  npm.cmd run dev
+
+Execution sequence:
+
+  1. npm installs the dependencies listed in frontend/package.json.
+  2. The dev command starts Next.js.
+  3. Next.js loads app/layout.tsx, which imports app/globals.css and provides
+     page metadata.
+  4. Next.js serves app/page.tsx at http://localhost:3000.
+  5. page.tsx runs in the browser because it declares "use client".
+  6. On page load it checks the backend health route and displays the
+     connection status.
+
+The frontend and backend must both be running. A frontend page can render
+without a backend, but upload, analysis, cleaning, model planning, and API
+downloads require the backend to be reachable from the browser.
+
+
+======================================================================
+
+FRONTEND STARTUP AND CONNECTION
+3. STARTUP: WHICH FILE RUNS FIRST
+======================================================================
+
+Backend startup command, run with the current folder set to backend/:
+
+  .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+
+Execution sequence:
+
+  1. Python loads Uvicorn.
+  2. Uvicorn imports app.main and looks for the FastAPI object named app.
+  3. main.py imports settings, errors, logging, CSV services, cleaner,
+     in-memory registries, and visualization helpers.
+  4. get_settings() loads configuration from environment variables and, if
+     present in the current working directory, .env.
+  5. main.py creates uploads/, processed/, and reports/ if needed.
+  6. FastAPI is created with title, description, and version metadata.
+  7. CORS middleware is attached. By default it allows the frontend origin
+     http://localhost:3000 and GET/POST requests with Content-Type headers.
+  8. Uvicorn starts listening, by default at http://localhost:8000.
+
+Frontend startup command, run from frontend/ in a separate terminal:
+
+  npm.cmd install
+  npm.cmd run dev
+
+Execution sequence:
+
+  1. npm installs the dependencies listed in frontend/package.json.
+  2. The dev command starts Next.js.
+  3. Next.js loads app/layout.tsx, which imports app/globals.css and provides
+     page metadata.
+  4. Next.js serves app/page.tsx at http://localhost:3000.
+  5. page.tsx runs in the browser because it declares "use client".
+  6. On page load it checks the backend health route and displays the
+     connection status.
+
+The frontend and backend must both be running. A frontend page can render
+without a backend, but upload, analysis, cleaning, model planning, and API
+downloads require the backend to be reachable from the browser.
+
+
+======================================================================
+
+4. FRONTEND: FILES, FUNCTIONS, AND RESPONSIBILITIES
+======================================================================
+
+4.1 frontend/app/layout.tsx
+
+This is the Next.js root layout. It:
+
+  - imports globals.css so its styles apply throughout the app;
+  - sets the browser document language to English;
+  - sets the page title and description used by the browser and search
+    previews; and
+  - renders the page content inside the document body.
+
+It does not call the backend or process a CSV.
+
+4.2 frontend/app/globals.css
+
+This file defines the visual system: colors, typography, sidebar, workflow
+cards, upload dropzone, quality cards, charts, tables, report panels, mobile
+layout, and interactive states. The CSS changes the presentation only; it
+does not contain CSV cleaning logic or API behavior.
+
+4.3 frontend/app/page.tsx: utility functions
+
+Icon(name, size)
+  Selects a small inline SVG path group by a symbolic name such as "upload",
+  "chart", or "broom". It draws the icon in the UI without an icon package.
+
+prettyBytes(bytes)
+  Formats a byte count into B, KB, or MB for the uploaded-file summary. The
+  backend still enforces the actual maximum upload size.
+
+errorMessage(data, fallback)
+  Extracts a useful human-readable message from the backend's standardized
+  error response. If the response has no known message field, it uses the
+  caller-provided fallback.
+
+Metric(...)
+  Displays one profile statistic (rows, columns, missing cells, or duplicate
+  rows) with an icon, formatted count, label, and explanatory detail.
+
+4.4 Home component: state and API URL
+
+Home is the main React client component. It stores the current user workflow
+and results in React state. Main state values are:
+
+  apiBase       Optional direct backend origin; blank uses the same-origin proxy.
+  apiState      checking, online, or offline health status.
+  mode          automatic, clean_only, or analysis_only.
+  file          Selected browser File object, used for size display.
+  fileId        Backend UUID identifying the uploaded CSV.
+  analysis      Upload-time profile returned by the backend.
+  plan          Proposed cleaning plan returned by upload.
+  report        Cleaning report returned by the clean route/report route.
+  preview       Current page of original or cleaned data rows.
+  jobId         UUID for the cleaning job after it completes.
+  selectedOperations  User-approved on/off switches for cleaning operations.
+  missingChoices      User-approved strategy for each missing-value column.
+  numericColumns      User-selected columns to parse as numeric values.
+  dateColumns         User-selected columns to parse as dates.
+  target/features     User-selected Y and X fields for the model-planning API.
+  busy/error/notice   Progress, error, and success-message state.
+
+useMemo for base
+  Resolves local backend URLs to the same-origin /api proxy and removes trailing
+  slashes from direct backend origins.
+
+checkApi(url)
+  Sends GET /api/v1/health through the same-origin /api proxy by default. An
+  HTTP success marks the backend online. Direct backend URLs use browser CORS.
+  On first mount it uses a saved API URL from browser localStorage, if one
+  exists; otherwise it uses NEXT_PUBLIC_API_BASE_URL or the local proxy.
+
+useEffect on first mount
+  Reads "sweep-api-base" from localStorage, restores that URL if present, and
+  starts the health check. It does not upload a file.
+
+api(path, init)
+  Shared fetch wrapper used by the UI's API requests. It uses the same-origin
+  /api proxy by default or a configured direct backend origin, sends the
+  specified fetch options, parses JSON responses, and turns non-2xx responses
+  into JavaScript errors using errorMessage().
+
+resetWorkspace()
+  Clears the current file, file ID, analysis, plan, report, preview, job,
+  consent choices, model plan, and messages. It does not call a deletion API
+  and does not erase files already stored by the backend.
+
+4.5 Frontend upload functions
+
+acceptFile(nextFile)
+  1. Checks that a browser File was provided.
+  2. Rejects a filename that does not end in .csv for immediate user feedback.
+  3. Resets prior page state and stores the selected file's name and size.
+  4. Creates FormData and appends two fields:
+       file = browser File bytes and filename
+       mode = currently selected workflow
+  5. Sends POST /api/v1/files/upload. The browser sets the multipart boundary;
+     the code must not set a JSON Content-Type for this request.
+  6. Saves file_id, returned filename, analysis, and cleaning_plan.
+  7. Initializes operation switches from each operation's recommended value.
+  8. Initializes missing-value controls from each recommendation.
+  9. Requests the first eight rows from GET /api/v1/files/{file_id}/preview.
+ 10. Shows a success/consent message. If any request fails, displays the
+     backend or network error. busy is always cleared at the end.
+
+onDrop(event)
+  Handles a drag-and-drop event on the upload zone, prevents the browser's
+  default file-opening behavior, clears the drag highlight, and sends the
+  first dropped file to acceptFile().
+
+Hidden file input onChange
+  Supports normal file-picker selection. The input's value is cleared after
+  reading the File so the same file can be selected again after a failed or
+  reset attempt.
+
+4.6 Frontend consent and cleaning functions
+
+The review panel renders the operation plan and missing-value recommendations
+for both automatic and clean_only modes. Each checkbox/select updates React
+state. Numeric/date conversion options are also optional and unchecked by
+default, because parsing can turn unrecognized text into missing values.
+
+runCleaning()
+  1. Requires a current fileId (the backend already owns the original file).
+  2. Sets busy state and clears old error/success messages.
+  3. Sends POST /api/v1/files/{fileId}/clean as JSON containing:
+       consent: true
+       operations: selectedOperations
+       missing_values: missingChoices
+       numeric_columns: numericColumns
+       date_columns: dateColumns
+  4. Saves the returned job_id and initial report.
+  5. In parallel, fetches GET /api/v1/jobs/{jobId}/report and the first page
+     from GET /api/v1/jobs/{jobId}/preview.
+  6. Shows the completed report, cleaned-row preview, and download links.
+  7. Displays API/cleaning errors if any request fails and clears busy state.
+
+The front end sends consent only when the user clicks the explicit approval
+button. Merely uploading or reviewing the file does not send consent.
+
+4.7 Frontend preview, model plan, and settings functions
+
+loadPage(nextPage)
+  Chooses the original-file preview route before cleaning, or the job preview
+  route after cleaning. It asks for eight rows at a time and updates preview
+  and page state. The table displays the returned row values.
+
+createModelPlan(event)
+  Prevents normal form navigation, then sends POST
+  /api/v1/files/{fileId}/model-plan with target_column, feature_columns, and
+  task_type. It displays the returned planning advice and warnings. This is a
+  planning endpoint; the UI and backend do not train a model.
+
+saveApiBase(event)
+  Saves the user's backend origin to localStorage under "sweep-api-base", then
+  rechecks the health route. This is useful if the API is not at port 8000.
+
+Computed display values
+  rows/columns are taken from the preview response. missingRecs comes from the
+  cleaning plan. quality is the column quality object. isCleaned is true when
+  the UI has a jobId. These computed values adapt the same page to each mode
+  and workflow stage.
+
+Download links
+  Cleaned CSV: GET /api/v1/jobs/{jobId}/download.
+  JSON report: GET /api/v1/jobs/{jobId}/report/download.
+  Report details in the page: GET /api/v1/jobs/{jobId}/report.
+  The browser handles the returned file responses; the React app does not
+  recreate or modify the download contents.
+
+
+======================================================================
+
+12. END-TO-END PIPELINE: UPLOAD TO ANALYSIS
+======================================================================
+
+Folders and calls in order:
+
+  User selects/drops file in browser
+      |
+      v
+  frontend/app/page.tsx: acceptFile()
+      | FormData(file, mode), POST /api/v1/files/upload
+      v
+  backend/app/main.py: upload()
+      | validates name/size, streams bytes
+      v
+  backend/uploads/<file_id>.csv
+      | read_csv(path) -> pandas DataFrame (memory)
+      v
+  backend/app/services/csv_service.py: profile(df)
+      | profile metrics; build_charts() except in clean_only
+      | _propose_cleaning_plan() for automatic/clean_only
+      v
+  backend/app/services/registry.py: files[file_id] = FileRecord
+      | JSON response: file_id, analysis, cleaning_plan, mode/status
+      v
+  frontend: setAnalysis(), setPlan(), populate controls
+      | GET /api/v1/files/{file_id}/preview
+      v
+  Backend preview reads uploads/<file_id>.csv and returns a page of rows
+      |
+      v
+  Frontend displays profile, charts (where provided), choices and preview.
+
+The DataFrame exists in backend process memory while upload analysis is being
+computed. The original on-disk CSV is kept at uploads/<UUID>.csv for later
+cleaning, preview, model planning, and comparison.
+
+
+======================================================================
+13. END-TO-END PIPELINE: CONSENTED CLEANING TO DOWNLOAD
+======================================================================
+
+  User reviews operations, missing strategies, optional conversions
+      |
+      v
+  frontend/app/page.tsx: runCleaning()
+      | JSON with consent=true and choices
+      v
+  POST /api/v1/files/{file_id}/clean
+      |
+      v
+  backend/app/main.py: clean()
+      | verifies mode, consent and all selections
+      v
+  _run_cleaning()
+      | rereads backend/uploads/<file_id>.csv
+      | profile before
+      v
+  backend/app/services/cleaner.py: clean_dataframe()
+      | new cleaned DataFrame + changes + audit + warnings
+      v
+  backend/processed/<job_id>.csv
+      | read back and validate
+      v
+  profile after + (automatic only) before/after charts and guidance
+      |
+      +--> backend/reports/<job_id>.json
+      +--> backend/app/services/registry.py: jobs[job_id] = JobRecord
+      +--> FileRecord.cleaned_path = processed/<job_id>.csv
+      |
+      v
+  Clean response gives job_id and report
+      |
+      +--> GET /api/v1/jobs/{job_id}/report
+      +--> GET /api/v1/jobs/{job_id}/preview (before/after rows)
+      +--> GET /api/v1/jobs/{job_id}/download (cleaned CSV)
+      +--> GET /api/v1/jobs/{job_id}/report/download (JSON report)
+      |
+      v
+  frontend displays change totals, fill audit, report, table and links.
+
+The original uploads/<file_id>.csv remains unchanged. Cleaning creates a
+separate processed/<job_id>.csv and reports/<job_id>.json.
+
+
+======================================================================
+
+14. THE THREE WORKFLOWS
+======================================================================
+
+AUTOMATIC
+  - Upload returns a full analysis, charts, and a proposed cleaning plan.
+  - Frontend displays the plan and obtains explicit consent.
+  - Clean route applies the approved changes.
+  - Report includes before/after profiles, charts, validation, changes,
+    warnings, and general algorithm guidance.
+
+CLEAN_ONLY
+  - Upload computes the plan, but frontend focuses on fixes and missing data.
+  - User can review operation switches, fill choices, and type conversion
+    suggestions before consenting.
+  - It skips upload-time charts and uses a compact analysis response.
+  - Report includes missing-before/after and the focused cleaning summary.
+
+ANALYSIS_ONLY
+  - Upload returns full analysis, charts, and the original-data preview.
+  - It does not produce a cleaning plan and does not write a cleaned file.
+  - The clean endpoint returns a workflow conflict if called.
+  - A user may choose target Y, features X, and task type to request a model
+    plan. This advises; it does not clean or train.
+
+
+======================================================================
+15. MODELLING GUIDANCE: WHAT IS AND IS NOT IMPLEMENTED
+======================================================================
+
+_model_guidance(analysis) provides general advice after automatic cleaning.
+_create_model_plan(analysis, request) builds a plan after the user selects
+columns. The frontend displays target/features, task, baseline algorithm
+names, warnings and preprocessing hints.
+
+No X/Y is automatically selected. No estimator is fitted. No predictions,
+validation scores, or trained-model file are created. The future AI modeling
+scope is not implemented in the current code.
+
+
+======================================================================
+
+16. DATA FLOW AND PERSISTENCE LIMITS
+======================================================================
+
+Original CSV:
+  backend/uploads/<file_id>.csv
+  Written at upload. Read for profile, preview, cleaning, comparison, and model
+  planning. Never overwritten by the cleaner.
+
+Cleaned CSV:
+  backend/processed/<job_id>.csv
+  Written only after consented cleaning. Available via job download.
+
+Report:
+  backend/reports/<job_id>.json
+  Written after successful validation. Downloadable as JSON.
+
+File/job metadata:
+  Python dictionaries in memory, not in the filesystem or a database.
+  Restarting the backend clears file_id/job_id lookup records. Existing CSV
+  and report files may remain, but the current API cannot locate them without
+  their records. The frontend's page state is also in browser memory; a page
+  refresh loses its current fileId/jobId values.
+
+Processing:
+  pandas loads CSV data into memory. MAX_FILE_SIZE_MB defaults to 100 MB, but
+  actual safe size depends on available PC memory and dataset shape. A CSV
+  expands significantly when parsed into a DataFrame.
+
+Security and deployment:
+  Authentication uses the backend database. The frontend uses a same-origin
+  Next.js rewrite for local backend calls; API_PROXY_TARGET controls its
+  destination. Direct browser calls require the frontend origin in backend
+  CORS_ORIGINS. A deployed Next.js server must be able to reach the backend.
+
+
+======================================================================
+
+17. COMMON TROUBLESHOOTING BY PIPELINE STAGE
+======================================================================
+
+Frontend status says Backend offline
+  - Ensure Uvicorn is running and the terminal is still open.
+  - Open http://localhost:8000/api/v1/health; expected JSON is
+    {"status":"ok","service":"the-sweep"}.
+  - By default, Next.js forwards same-origin /api requests to
+    http://127.0.0.1:8000. Set API_PROXY_TARGET if the backend is elsewhere.
+  - If NEXT_PUBLIC_API_BASE_URL is set for direct browser calls, allow the
+    frontend origin in backend CORS_ORIGINS.
+
+Upload fails
+  - Check extension is .csv, file is not empty, size is within configured
+    limit, and content is parseable as a comma-separated CSV.
+  - Inspect FastAPI /docs and the backend terminal error/log.
+
+Cleaning does not start
+  - Confirm the mode is not analysis_only.
+  - Check that consent is explicitly true.
+  - Check selected operation names, strategies, and conversion columns match
+    the uploaded plan. The backend rejects unknown values.
+
+Preview or download says not found after backend restart
+  - This implementation's job/file registries are in memory. Re-upload and
+    rerun after a restart; persistent metadata is future work.
+
+PowerShell says npm.ps1 is blocked
+  - In frontend/, use npm.cmd install and npm.cmd run dev. This avoids
+    changing the PowerShell execution policy.
+
+
+======================================================================
+
+18. QUICK LOCAL RUN COMMANDS
+======================================================================
+
+Terminal 1 - Backend (PowerShell, current folder: backend/):
+
+  .\.venv\Scripts\python.exe -m uvicorn app.main:app --host localhost --port 8000 --reload
+
+Terminal 2 - Frontend (PowerShell, current folder: frontend/):
+
+  npm.cmd install
+  npm.cmd run dev
+
+Browser:
+
+  http://localhost:3000
+
+Backend health and interactive API documentation:
+
+  http://localhost:8000/api/v1/health
+  http://localhost:8000/docs
+
+
+======================================================================
+
+FRONTEND SOURCE FILES
+  frontend/app/layout.tsx   Root document and metadata.
+  frontend/app/page.tsx     UI, state, API calls and workflow handling.
+  frontend/app/globals.css  Layout and responsive visual styling.
+  frontend/package.json     Next.js commands and package declarations.
+  frontend/README.md        Setup and connection instructions.
+
