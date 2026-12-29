@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_env: str = "development"
-    max_file_size_mb: int = Field(default=1024, gt=0)
+    max_file_size_mb: int = Field(default=50, gt=0)
     upload_dir: Path = Path("uploads")
     processed_dir: Path = Path("processed")
     report_dir: Path = Path("reports")
