@@ -4,7 +4,10 @@ import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useMemo, use
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { resolveApiBase } from "../lib/api-base";
+<<<<<<< HEAD
 import { MarkdownMessage } from "./components/MarkdownMessage";
+=======
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 type Mode = "automatic" | "clean_only" | "analysis_only";
 type Json = Record<string, any>;
@@ -514,7 +517,11 @@ function onDrop(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question,
+<<<<<<< HEAD
           history: askMessages.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 2000) })),
+=======
+          history: askMessages.slice(-8).map(({ role, content }) => ({ role, content: content.slice(-2000) })),
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         }),
       });
       setAskMessages(current => [...current, {
@@ -576,6 +583,7 @@ function onDrop(
     return ideas;
   }, [analysis]);
   const isCleaned = Boolean(jobId);
+<<<<<<< HEAD
   const plannerAvailableInputs = useMemo(
     () => (analysis?.column_names || []).filter((column: string) => column !== target),
     [analysis, target]
@@ -592,6 +600,8 @@ function onDrop(
   }, [analysis, target, taskType]);
   const plannerTargetMissing = target ? Number(analysis?.column_quality?.[target]?.missing_percent || 0) : 0;
   const plannerReady = Boolean(target && features.length > 0);
+=======
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
   const modeLabels: { id: Mode; title: string; short: string; icon: string; description: string }[] = [
     { id: "automatic", title: "Auto workspace", short: "AUTO", icon: "spark", description: "Profile, understand, then clean with your approval." },
     { id: "clean_only", title: "Clean data", short: "CLEAN", icon: "broom", description: "Focus on fixes, missing values and an audit trail." },
@@ -934,11 +944,16 @@ function onDrop(
               <p className="askllm-privacy">Note: RAG support is planned for a future version of AskLLM.</p>
               <label className="askllm-consent"><input type="checkbox" checked={askConsent} onChange={event => setAskConsent(event.target.checked)} disabled={!askConfigured}/> I understand that my prompt and CSV summary are sent to Groq to generate answers.</label>
               {!askConfigured && <div className="askllm-setup" role="status">AskLLM is waiting for the Groq API key. Add <code>GROQ_API_KEY</code> to <code>backend/.env</code> and restart the backend to enable it.</div>}
+<<<<<<< HEAD
               {askMessages.length > 0 && <div className="askllm-messages" aria-live="polite">{askMessages.map((message, index) => <article className={`askllm-message ${message.role}`} key={`${index}-${message.role}`}><b>{message.role === "user" ? "You" : "AskLLM"}</b>{message.role === "assistant" ? <MarkdownMessage content={message.content} /> : <p className="askllm-user-text">{message.content}</p>}</article>)}{askLoading && <div className="askllm-loading" role="status">Preparing an answer from the CSV summary…</div>}</div>}
+=======
+              {askMessages.length > 0 && <div className="askllm-messages" aria-live="polite">{askMessages.map((message, index) => <article className={`askllm-message ${message.role}`} key={`${index}-${message.role}`}><b>{message.role === "user" ? "You" : "AskLLM"}</b><p>{message.content}</p></article>)}{askLoading && <div className="askllm-loading" role="status">Preparing an answer from the CSV summary…</div>}</div>}
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
               {askError && <p className="askllm-error" role="alert">{askError}</p>}
               <form className="askllm-form" onSubmit={submitAskQuestion}><input aria-label="Ask a question about your CSV" value={askDraft} onChange={event => setAskDraft(event.target.value)} placeholder="For example: What patterns do you notice?" maxLength={1000} disabled={!askConfigured || askLoading}/><button type="submit" disabled={!askConfigured || !askConsent || askLoading || !askDraft.trim()}>{askLoading ? "Thinking…" : "Ask"}<Icon name="arrow" size={15}/></button></form>
             </section>
 
+<<<<<<< HEAD
             {mode !== "clean_only" && !modelPlan && (
               <section className="model-card" aria-labelledby="prediction-planner-title">
                 <div className="model-card-heading">
@@ -1143,6 +1158,10 @@ function onDrop(
                 <p className="model-disclaimer">{modelPlan.notice}</p>
               </section>
             )}
+=======
+            {mode !== "clean_only" && !modelPlan && <section className="model-card"><div className="model-card-heading"><div className="model-symbol"><Icon name="spark" size={20}/></div><div><span className="overline">PREDICTION PLANNER</span><h2>Thinking about a prediction?</h2><p>Choose an outcome and useful inputs. We’ll suggest a sensible starting plan.</p></div></div><div className="prediction-ideas"><div className="prediction-ideas-heading"><span className="overline">IDEAS FROM YOUR COLUMNS</span><span>START HERE</span></div>{predictionIdeas.length ? predictionIdeas.map((idea: Json, index: number) => <article className="prediction-idea" key={idea.column}><span className="prediction-idea-number">0{index + 1}</span><div className="prediction-idea-copy"><b>{idea.title}</b><p>{idea.detail}</p></div><button type="button" onClick={() => { setTarget(idea.column); setFeatures(current => current.filter(column => column !== idea.column)); setTaskType(idea.task); }}>Use outcome</button></article>) : <p className="prediction-ideas-empty">Try an outcome you want to estimate, such as an amount or a delivery time, or a category you want to predict, such as a status.</p>}<p className="prediction-ideas-tip">Choose an outcome first, then select inputs that would be available before that outcome is known.</p></div><form className="model-form" onSubmit={createModelPlan}><label>Outcome to predict <span>Y</span><select value={target} onChange={e => { const nextTarget = e.target.value; setTarget(nextTarget); setFeatures(current => current.filter(column => column !== nextTarget)); }}><option value="">Select a target column</option>{analysis.column_names?.map((column: string) => <option key={column}>{column}</option>)}</select></label><label>What might help predict it? <span>X</span><select multiple value={features} onChange={e => setFeatures(Array.from(e.target.selectedOptions).map(option => option.value))}>{analysis.column_names?.filter((column: string) => column !== target).map((column: string) => <option key={column}>{column}</option>)}</select><small>Use Ctrl / ⌘ to select more than one.</small></label><label>Question type<select value={taskType} onChange={e => setTaskType(e.target.value)}><option value="auto">Help me infer this</option><option value="classification">Classification — predict a category</option><option value="regression">Regression — predict a number</option></select></label><button className="secondary-button" type="submit" disabled={busy || !target || !features.length}>{busy ? "Building plan…" : "Build my model plan"}<Icon name="arrow" size={16}/></button></form></section>}
+            {mode !== "clean_only" && modelPlan && <section className="model-card model-result"><span className="overline">YOUR STARTING PLAN · {modelPlan.task_type?.toUpperCase()}</span><h2>Outcome: {modelPlan.target?.column} <span className="role-pill">Y · dependent</span></h2><div className="model-features">{modelPlan.features?.map((feature: Json) => <span key={feature.column}>{feature.column} <small>X</small></span>)}</div><h3>Suggested baselines</h3><div className="algorithm-list">{modelPlan.suggested_baseline_algorithms?.map((algo: string) => <span key={algo}>{algo}</span>)}</div><p className="model-disclaimer">{modelPlan.notice}</p>{modelPlan.warnings?.map((warning: Json, index: number) => <div className="model-warning" key={index}><Icon name="info" size={15}/>{warning.message}</div>)}</section>}
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
               </div>
             </section>
 

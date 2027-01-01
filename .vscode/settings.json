@@ -1,3 +1,8 @@
+<<<<<<< HEAD
 {
     "python.terminal.useEnvFile": true
+=======
+{
+    "python.terminal.useEnvFile": true
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 }

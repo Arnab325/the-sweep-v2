@@ -23,7 +23,11 @@ from app.services.cleaner import automatic_missing_value_rules, clean_dataframe
 from app.services.csv_service import profile, read_csv
 from app.services.registry import FileRecord, JobRecord, files, jobs
 from app.services.visualizations import build_charts
+<<<<<<< HEAD
 from app.services.government_sources import verify_csv_source, verify_csv_source_from_frame
+=======
+from app.services.government_sources import verify_csv_source
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 from app.services.data_intelligence import build_data_intelligence
 from app.services.report_generator import generate_pdf_report
 from app.services.askllm import answer_csv_question
@@ -33,11 +37,17 @@ from app.services.supabase_storage import download_file as download_from_supabas
 from app.api.auth import router as auth_router
 from app.api.dependencies import CurrentUser, DbDep
 from app.core.settings import get_settings
+<<<<<<< HEAD
 from app.core.database import Base, engine, ensure_email_verification_schema
 from app.models.user import User
 from app.models.auth_session import AuthSession
 from app.models.email_verification import EmailVerificationToken
 from app.models.password_reset import PasswordResetOTP
+=======
+from app.core.database import Base, engine
+from app.models.user import User
+from app.models.auth_session import AuthSession
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 from app.models.file_asset import FileAsset, ProcessingJob
 
 configure_logging()
@@ -48,7 +58,10 @@ for directory in (settings.upload_dir, settings.processed_dir, settings.report_d
 app = FastAPI(title="The Sweep API", description="CSV profiling, cleaning, validation, reporting, and download API.", version="1.0.0")
 
 Base.metadata.create_all(bind=engine)
+<<<<<<< HEAD
 ensure_email_verification_schema()
+=======
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 app.add_middleware(
     CORSMiddleware,
@@ -212,6 +225,7 @@ def _model_guidance(analysis: dict) -> dict:
     }
 
 
+<<<<<<< HEAD
 def _propose_cleaning_plan(
     frame: pd.DataFrame,
     analysis: dict,
@@ -245,16 +259,43 @@ def _propose_cleaning_plan(
             why = "Mode preserves the most common observed category; check that it does not distort a rare class."
         missing_recommendations.append({
             "column": clean_name, "source_column": name_str, "missing_count": count,
+=======
+def _propose_cleaning_plan(frame: pd.DataFrame, analysis: dict) -> dict:
+    normalized_names = _normalized_column_names([str(column) for column in frame.columns])
+    missing_recommendations = []
+    for source_name, clean_name in zip(frame.columns, normalized_names):
+        count = int(analysis["missing_values"].get(str(source_name), 0))
+        if not count or str(source_name) in analysis.get("empty_columns", []):
+            continue
+        series = frame[source_name]
+        missing_percent = round(100 * count / max(1, len(frame)), 1)
+        valid = series.dropna()
+        if count / max(1, len(frame)) > 0.5 or len(valid) < 2:
+            strategy, fill_value = "keep", None
+            why = "More than half the rows are missing or fewer than two values are observed; imputing could invent too much data."
+        elif pd.api.types.is_numeric_dtype(series):
+            finite = pd.to_numeric(series, errors="coerce").replace([float("inf"), float("-inf")], pd.NA)
+            strategy, fill_value = "median", _json_safe(finite.median() if finite.notna().any() else None)
+            why = "Median is less affected by extreme numeric values than the mean."
+        else:
+            strategy, fill_value = "mode", _json_safe(series.mode().iloc[0]) if not series.mode().empty else None
+            why = "Mode preserves the most common observed category; check that it does not distort a rare class."
+        missing_recommendations.append({
+            "column": clean_name, "source_column": str(source_name), "missing_count": count,
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
             "missing_percent": missing_percent, "recommended_strategy": strategy,
             "proposed_fill_value": fill_value, "why": why,
             "risk": "high" if missing_percent > 50 else ("medium" if missing_percent >= 20 else "low"),
             "choices": ["median", "mean", "mode", "keep", "drop_rows", "fill:<value>"],
         })
+<<<<<<< HEAD
     formula_affected = (
         int(intelligence["formula_like_cells"])
         if intelligence is not None and "formula_like_cells" in intelligence
         else _formula_like_count(frame)
     )
+=======
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
     return {
         "requires_consent": True,
         "operations": [
@@ -263,14 +304,22 @@ def _propose_cleaning_plan(
             {"id": "remove_duplicates", "recommended": True, "affected": analysis["duplicate_rows"], "description": "Keep the first copy of each fully duplicated row."},
             {"id": "trim_whitespace", "recommended": True, "affected": _whitespace_count(frame), "description": "Trim leading and trailing whitespace from text values."},
             {"id": "normalize_column_names", "recommended": True, "affected": len(frame.columns), "description": "Convert headers to lowercase snake_case; add suffixes to preserve duplicate headers."},
+<<<<<<< HEAD
             {"id": "protect_formula_injection", "recommended": True, "affected": formula_affected, "description": "Prefix spreadsheet-formula-like text with an apostrophe to prevent execution when opened in spreadsheet software."},
         ],
         "missing_values": missing_recommendations,
         "type_conversions": _propose_type_conversions(frame, normalized_names, analysis=analysis),
+=======
+            {"id": "protect_formula_injection", "recommended": True, "affected": _formula_like_count(frame), "description": "Prefix spreadsheet-formula-like text with an apostrophe to prevent execution when opened in spreadsheet software."},
+        ],
+        "missing_values": missing_recommendations,
+        "type_conversions": _propose_type_conversions(frame, normalized_names),
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         "confirmation_text": "Review the proposed changes and missing-value strategies. Send consent=true to proceed; you may override any operation or strategy in the request.",
     }
 
 
+<<<<<<< HEAD
 def _propose_type_conversions(
     frame: pd.DataFrame,
     normalized_names: list[str],
@@ -334,6 +383,29 @@ def _propose_type_conversions(
         "date_candidates": date_candidates,
         "note": "These are heuristic suggestions. Select columns explicitly; conversion can turn unparseable values into missing values.",
     }
+=======
+def _propose_type_conversions(frame: pd.DataFrame, normalized_names: list[str]) -> dict:
+    numeric_candidates = []
+    date_candidates = []
+    for source_name, clean_name in zip(frame.columns, normalized_names):
+        series = frame[source_name].dropna().astype("string")
+        if series.empty or pd.api.types.is_numeric_dtype(frame[source_name]):
+            continue
+        numeric_values = pd.to_numeric(series.str.replace(r"[$,]", "", regex=True), errors="coerce")
+        numeric_confidence = float(numeric_values.notna().mean())
+        if numeric_confidence >= 0.9:
+            numeric_candidates.append({"column": clean_name, "source_column": str(source_name), "confidence": round(numeric_confidence, 2), "converted_count": int(numeric_values.notna().sum()), "action_requires_consent": True})
+        # Pure numeric text should not also be advertised as a date candidate.
+        date_name_hint = any(token in str(source_name).lower() for token in ("date", "time", "timestamp"))
+        date_shape_confidence = float(series.str.contains(r"\d.*[-/:T]|[-/:T].*\d", case=False, regex=True).mean())
+        if numeric_confidence < 0.9 and (date_name_hint or date_shape_confidence >= 0.8):
+            date_values = pd.to_datetime(series, errors="coerce", utc=True)
+            date_confidence = float(date_values.notna().mean())
+            if date_confidence >= 0.8:
+                date_candidates.append({"column": clean_name, "source_column": str(source_name), "confidence": round(date_confidence, 2), "converted_count": int(date_values.notna().sum()), "action_requires_consent": True})
+    return {"numeric_candidates": numeric_candidates, "date_candidates": date_candidates,
+            "note": "These are heuristic suggestions. Select columns explicitly; conversion can turn unparseable values into missing values."}
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 
 def _normalized_column_name(value: str) -> str:
@@ -343,6 +415,7 @@ def _normalized_column_name(value: str) -> str:
 
 def _normalized_column_names(values: list[str]) -> list[str]:
     names: list[str] = []
+<<<<<<< HEAD
     seen: set[str] = set()
     for value in values:
         base = _normalized_column_name(value)
@@ -351,6 +424,13 @@ def _normalized_column_names(values: list[str]) -> list[str]:
             candidate = f"{base}_{suffix}"
             suffix += 1
         seen.add(candidate)
+=======
+    for value in values:
+        base = _normalized_column_name(value)
+        candidate, suffix = base, 2
+        while candidate in names:
+            candidate = f"{base}_{suffix}"; suffix += 1
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         names.append(candidate)
     return names
 
@@ -383,11 +463,15 @@ def _json_compatible(value):
 
 
 def _whitespace_count(frame: pd.DataFrame) -> int:
+<<<<<<< HEAD
     total = 0
     for _, series in frame.select_dtypes(include=["object", "string"]).items():
         text = series.astype("string")
         total += int(text.ne(text.str.strip()).fillna(False).sum())
     return total
+=======
+    return sum(int(series.astype("string").ne(series.astype("string").str.strip()).sum()) for _, series in frame.select_dtypes(include=["object", "string"]).items())
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 
 def _formula_like_count(frame: pd.DataFrame) -> int:
@@ -639,27 +723,45 @@ async def upload(user: CurrentUser, db: DbDep, file: UploadFile = File(...), mod
         try: source_frame = read_csv(str(path))
         except Exception as exc: raise api_error(400, "INVALID_CSV", "The uploaded file could not be parsed as a CSV.") from exc
         analysis = profile(source_frame)
+<<<<<<< HEAD
         # Reuse the already-parsed DataFrame instead of re-reading and re-parsing the CSV.
         verification = verify_csv_source_from_frame(
             source_frame,
             filename=filename,
         )
+=======
+        verification = verify_csv_source(
+                    path.read_bytes(),
+                    filename=filename,
+                )
+
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         analysis["provenance"] = verification
         intelligence = build_data_intelligence(
             source_frame,
             filename=filename,
+<<<<<<< HEAD
             analysis=analysis,
+=======
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         )
         analysis["data_intelligence"] = intelligence
         cleaning_plan = {}
         if mode != "clean_only":
             analysis["visualizations"] = build_charts(source_frame, analysis)
         if mode == "clean_only":
+<<<<<<< HEAD
             full_analysis = analysis
             analysis = {key: full_analysis[key] for key in ("rows", "columns", "missing_values", "duplicate_rows", "empty_rows", "empty_columns")}
             cleaning_plan = _propose_cleaning_plan(source_frame, full_analysis, intelligence=intelligence)
         elif mode == "automatic":
             cleaning_plan = _propose_cleaning_plan(source_frame, analysis, intelligence=intelligence)
+=======
+            analysis = {key: analysis[key] for key in ("rows", "columns", "missing_values", "duplicate_rows", "empty_rows", "empty_columns")}
+            cleaning_plan = _propose_cleaning_plan(source_frame, profile(source_frame))
+        elif mode == "automatic":
+            cleaning_plan = _propose_cleaning_plan(source_frame, analysis)
+>>>>>>> b4abb6a86acae37450323819053de10423ea1772
         upload_to_supabase(path, storage_path)
         stored_object = True
         record = FileRecord(file_id, filename, size, path, storage_path=storage_path, analysis=analysis, cleaning_plan=cleaning_plan, workflow_mode=mode)
