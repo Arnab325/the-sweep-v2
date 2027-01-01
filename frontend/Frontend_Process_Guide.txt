@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 THE SWEEP - FRONTEND PROCESS GUIDE
 Next.js interface, browser functions, and backend communication
 Prepared: 28 September 2026
@@ -9,18 +8,6 @@ uses. Detailed server-side logic is documented in
 backend/Backend_Process_Guide.txt.
 
 FRONTEND PROJECT MAP
-=======
-THE SWEEP - FRONTEND PROCESS GUIDE
-Next.js interface, browser functions, and backend communication
-Prepared: 28 September 2026
-
-This file explains the frontend separately from the backend. It follows the
-browser UI, its React functions and state, and every backend API call the UI
-uses. Detailed server-side logic is documented in
-backend/Backend_Process_Guide.txt.
-
-FRONTEND PROJECT MAP
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 2. PROJECT FOLDER MAP
 ======================================================================
 
@@ -135,13 +122,8 @@ downloads require the backend to be reachable from the browser.
 
 
 ======================================================================
-<<<<<<< HEAD
 
 FRONTEND STARTUP AND CONNECTION
-=======
-
-FRONTEND STARTUP AND CONNECTION
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 3. STARTUP: WHICH FILE RUNS FIRST
 ======================================================================
 
@@ -185,11 +167,7 @@ downloads require the backend to be reachable from the browser.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 4. FRONTEND: FILES, FUNCTIONS, AND RESPONSIBILITIES
 ======================================================================
 
@@ -236,11 +214,7 @@ Metric(...)
 Home is the main React client component. It stores the current user workflow
 and results in React state. Main state values are:
 
-<<<<<<< HEAD
   apiBase       Optional direct backend origin; blank uses the same-origin proxy.
-=======
-  apiBase       Optional direct backend origin; blank uses the same-origin proxy.
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
   apiState      checking, online, or offline health status.
   mode          automatic, clean_only, or analysis_only.
   file          Selected browser File object, used for size display.
@@ -257,7 +231,6 @@ and results in React state. Main state values are:
   target/features     User-selected Y and X fields for the model-planning API.
   busy/error/notice   Progress, error, and success-message state.
 
-<<<<<<< HEAD
 useMemo for base
   Resolves local backend URLs to the same-origin /api proxy and removes trailing
   slashes from direct backend origins.
@@ -267,35 +240,16 @@ checkApi(url)
   HTTP success marks the backend online. Direct backend URLs use browser CORS.
   On first mount it uses a saved API URL from browser localStorage, if one
   exists; otherwise it uses NEXT_PUBLIC_API_BASE_URL or the local proxy.
-=======
-useMemo for base
-  Resolves local backend URLs to the same-origin /api proxy and removes trailing
-  slashes from direct backend origins.
-
-checkApi(url)
-  Sends GET /api/v1/health through the same-origin /api proxy by default. An
-  HTTP success marks the backend online. Direct backend URLs use browser CORS.
-  On first mount it uses a saved API URL from browser localStorage, if one
-  exists; otherwise it uses NEXT_PUBLIC_API_BASE_URL or the local proxy.
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 useEffect on first mount
   Reads "sweep-api-base" from localStorage, restores that URL if present, and
   starts the health check. It does not upload a file.
 
-<<<<<<< HEAD
 api(path, init)
   Shared fetch wrapper used by the UI's API requests. It uses the same-origin
   /api proxy by default or a configured direct backend origin, sends the
   specified fetch options, parses JSON responses, and turns non-2xx responses
   into JavaScript errors using errorMessage().
-=======
-api(path, init)
-  Shared fetch wrapper used by the UI's API requests. It uses the same-origin
-  /api proxy by default or a configured direct backend origin, sends the
-  specified fetch options, parses JSON responses, and turns non-2xx responses
-  into JavaScript errors using errorMessage().
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 resetWorkspace()
   Clears the current file, file ID, analysis, plan, report, preview, job,
@@ -387,11 +341,7 @@ Download links
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 12. END-TO-END PIPELINE: UPLOAD TO ANALYSIS
 ======================================================================
 
@@ -477,11 +427,7 @@ separate processed/<job_id>.csv and reports/<job_id>.json.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 14. THE THREE WORKFLOWS
 ======================================================================
 
@@ -522,11 +468,7 @@ scope is not implemented in the current code.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 16. DATA FLOW AND PERSISTENCE LIMITS
 ======================================================================
 
@@ -555,7 +497,6 @@ Processing:
   actual safe size depends on available PC memory and dataset shape. A CSV
   expands significantly when parsed into a DataFrame.
 
-<<<<<<< HEAD
 Security and deployment:
   Authentication uses the backend database. The frontend uses a same-origin
   Next.js rewrite for local backend calls; API_PROXY_TARGET controls its
@@ -565,17 +506,6 @@ Security and deployment:
 
 ======================================================================
 
-=======
-Security and deployment:
-  Authentication uses the backend database. The frontend uses a same-origin
-  Next.js rewrite for local backend calls; API_PROXY_TARGET controls its
-  destination. Direct browser calls require the frontend origin in backend
-  CORS_ORIGINS. A deployed Next.js server must be able to reach the backend.
-
-
-======================================================================
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 17. COMMON TROUBLESHOOTING BY PIPELINE STAGE
 ======================================================================
 
@@ -583,17 +513,10 @@ Frontend status says Backend offline
   - Ensure Uvicorn is running and the terminal is still open.
   - Open http://localhost:8000/api/v1/health; expected JSON is
     {"status":"ok","service":"the-sweep"}.
-<<<<<<< HEAD
   - By default, Next.js forwards same-origin /api requests to
     http://127.0.0.1:8000. Set API_PROXY_TARGET if the backend is elsewhere.
   - If NEXT_PUBLIC_API_BASE_URL is set for direct browser calls, allow the
     frontend origin in backend CORS_ORIGINS.
-=======
-  - By default, Next.js forwards same-origin /api requests to
-    http://127.0.0.1:8000. Set API_PROXY_TARGET if the backend is elsewhere.
-  - If NEXT_PUBLIC_API_BASE_URL is set for direct browser calls, allow the
-    frontend origin in backend CORS_ORIGINS.
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 Upload fails
   - Check extension is .csv, file is not empty, size is within configured
@@ -616,11 +539,7 @@ PowerShell says npm.ps1 is blocked
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 18. QUICK LOCAL RUN COMMANDS
 ======================================================================
 
@@ -644,7 +563,6 @@ Backend health and interactive API documentation:
 
 
 ======================================================================
-<<<<<<< HEAD
 
 FRONTEND SOURCE FILES
   frontend/app/layout.tsx   Root document and metadata.
@@ -653,13 +571,3 @@ FRONTEND SOURCE FILES
   frontend/package.json     Next.js commands and package declarations.
   frontend/README.md        Setup and connection instructions.
 
-=======
-
-FRONTEND SOURCE FILES
-  frontend/app/layout.tsx   Root document and metadata.
-  frontend/app/page.tsx     UI, state, API calls and workflow handling.
-  frontend/app/globals.css  Layout and responsive visual styling.
-  frontend/package.json     Next.js commands and package declarations.
-  frontend/README.md        Setup and connection instructions.
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772

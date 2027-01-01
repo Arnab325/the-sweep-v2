@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 THE SWEEP - BACKEND PROCESS GUIDE
 FastAPI server, CSV analysis, cleaning, reports, and file pipeline
 Prepared: 28 September 2026
@@ -6,28 +5,13 @@ Prepared: 28 September 2026
 This file explains the backend separately from the frontend. It follows
 server startup, each API route and helper, the pandas processing stages,
 and how originals, cleaned files, and reports move through backend folders.
-=======
-THE SWEEP - BACKEND PROCESS GUIDE
-FastAPI server, CSV analysis, cleaning, reports, and file pipeline
-Prepared: 28 September 2026
-
-This file explains the backend separately from the frontend. It follows
-server startup, each API route and helper, the pandas processing stages,
-and how originals, cleaned files, and reports move through backend folders.
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 The browser-side guide is in frontend/Frontend_Process_Guide.txt.
 END-TO-END CSV UPLOAD TO FINAL RESULT
 ======================================================================
 
-<<<<<<< HEAD
 When a user selects a CSV in the frontend, it sends the file and selected workflow mode to POST /api/v1/files/upload in backend/app/main.py. The backend checks that the filename ends in .csv, streams the bytes into backend/uploads/<file_id>.csv using a generated UUID, enforces the configured size limit, and parses the stored file through read_csv() in backend/app/services/csv_service.py into a pandas DataFrame. The original upload stays unchanged. profile() examines that DataFrame to calculate its dimensions, column names and types, missing and duplicate values, empty rows and columns, summary statistics, data-quality indicators, and other analysis; build_charts() creates chart descriptions where that workflow includes visualizations. For cleaning workflows, _propose_cleaning_plan() then suggests operations, possible numeric/date conversions, and per-column missing-value strategies, including reasons and risks. The backend returns the file_id, analysis, and proposed plan to the frontend so the user can review what would happen. Cleaning does not begin until the user explicitly consents: the frontend sends consent and any operation, missing-value, or type-conversion choices to POST /api/v1/files/{file_id}/clean. That endpoint validates the choices and calls _run_cleaning(), which rereads the untouched original CSV, invokes clean_dataframe() in backend/app/services/cleaner.py, and applies approved steps such as removing empty rows/columns and duplicates, trimming text, normalizing headers, protecting formula-like text, converting selected values, and handling missing values with the approved strategy. The cleaner records counts, warnings, and a limited audit trail. The backend profiles the resulting DataFrame again, assembles a before/after report with the approved plan and cleaning changes, writes the cleaned CSV to backend/processed/<job_id>.csv and the report JSON to backend/reports/<job_id>.json, and stores the job result in the in-memory registry. Finally the API response gives the frontend the job_id and report; the frontend presents the analysis and cleaning summary, row/column changes, missing-value handling, warnings, and visualizations. It can request a cleaned-data preview or original-versus-cleaned comparison, download the cleaned CSV from /api/v1/jobs/{job_id}/download, and download the report from /api/v1/jobs/{job_id}/report/download. In analysis_only mode the backend returns analysis and charts without proposing or running cleaning; in clean_only mode it returns the focused cleaning information without analysis charts; in automatic mode it returns both the full analysis and proposed cleaning plan before consent, then produces the cleaned dataset and final report after consent. The backend provides model guidance or a user-selected X/Y model plan, but it does not train a prediction model.
 
 PROJECT MAP AND SERVER STARTUP
-=======
-When a user selects a CSV in the frontend, it sends the file and selected workflow mode to POST /api/v1/files/upload in backend/app/main.py. The backend checks that the filename ends in .csv, streams the bytes into backend/uploads/<file_id>.csv using a generated UUID, enforces the configured size limit, and parses the stored file through read_csv() in backend/app/services/csv_service.py into a pandas DataFrame. The original upload stays unchanged. profile() examines that DataFrame to calculate its dimensions, column names and types, missing and duplicate values, empty rows and columns, summary statistics, data-quality indicators, and other analysis; build_charts() creates chart descriptions where that workflow includes visualizations. For cleaning workflows, _propose_cleaning_plan() then suggests operations, possible numeric/date conversions, and per-column missing-value strategies, including reasons and risks. The backend returns the file_id, analysis, and proposed plan to the frontend so the user can review what would happen. Cleaning does not begin until the user explicitly consents: the frontend sends consent and any operation, missing-value, or type-conversion choices to POST /api/v1/files/{file_id}/clean. That endpoint validates the choices and calls _run_cleaning(), which rereads the untouched original CSV, invokes clean_dataframe() in backend/app/services/cleaner.py, and applies approved steps such as removing empty rows/columns and duplicates, trimming text, normalizing headers, protecting formula-like text, converting selected values, and handling missing values with the approved strategy. The cleaner records counts, warnings, and a limited audit trail. The backend profiles the resulting DataFrame again, assembles a before/after report with the approved plan and cleaning changes, writes the cleaned CSV to backend/processed/<job_id>.csv and the report JSON to backend/reports/<job_id>.json, and stores the job result in the in-memory registry. Finally the API response gives the frontend the job_id and report; the frontend presents the analysis and cleaning summary, row/column changes, missing-value handling, warnings, and visualizations. It can request a cleaned-data preview or original-versus-cleaned comparison, download the cleaned CSV from /api/v1/jobs/{job_id}/download, and download the report from /api/v1/jobs/{job_id}/report/download. In analysis_only mode the backend returns analysis and charts without proposing or running cleaning; in clean_only mode it returns the focused cleaning information without analysis charts; in automatic mode it returns both the full analysis and proposed cleaning plan before consent, then produces the cleaned dataset and final report after consent. The backend provides model guidance or a user-selected X/Y model plan, but it does not train a prediction model.
-
-PROJECT MAP AND SERVER STARTUP
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 2. PROJECT FOLDER MAP
 ======================================================================
 
@@ -142,11 +126,7 @@ downloads require the backend to be reachable from the browser.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 3. STARTUP: WHICH FILE RUNS FIRST
 ======================================================================
 
@@ -190,11 +170,7 @@ downloads require the backend to be reachable from the browser.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 5. BACKEND: STARTUP FILES AND SHARED COMPONENTS
 ======================================================================
 
@@ -250,11 +226,7 @@ files and jobs dictionaries
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 6. BACKEND: CSV READING AND PROFILE FUNCTIONS
 ======================================================================
 
@@ -314,11 +286,7 @@ and date/time separators. It only affects analysis heuristics.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 7. BACKEND: CHART GENERATION
 ======================================================================
 
@@ -348,11 +316,7 @@ does not interpret the SVG string as HTML markup.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 8. BACKEND: CLEANING-PLAN AND TYPE-SUGGESTION FUNCTIONS
 ======================================================================
 
@@ -421,11 +385,7 @@ the plan's affected count; actual prefixing happens in clean_dataframe().
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 9. BACKEND: CLEANING ENGINE, IN EXACT ORDER
 ======================================================================
 
@@ -544,11 +504,7 @@ allows explicit user overrides.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 10. BACKEND: MAIN.PY HELPERS AND WHAT THEY DO
 ======================================================================
 
@@ -610,11 +566,7 @@ _run_cleaning(record, operations, missing_values, numeric_columns, date_columns)
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 11. BACKEND API ROUTES: FRONTEND CALL TO SERVER RESULT
 ======================================================================
 
@@ -713,11 +665,7 @@ GET /api/v1/jobs/{job_id}/download
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 12. END-TO-END PIPELINE: UPLOAD TO ANALYSIS
 ======================================================================
 
@@ -803,11 +751,7 @@ separate processed/<job_id>.csv and reports/<job_id>.json.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 14. THE THREE WORKFLOWS
 ======================================================================
 
@@ -848,11 +792,7 @@ scope is not implemented in the current code.
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 16. DATA FLOW AND PERSISTENCE LIMITS
 ======================================================================
 
@@ -881,7 +821,6 @@ Processing:
   actual safe size depends on available PC memory and dataset shape. A CSV
   expands significantly when parsed into a DataFrame.
 
-<<<<<<< HEAD
 Security and deployment:
   Authentication uses the backend database. The frontend uses a same-origin
   Next.js rewrite for local backend calls; API_PROXY_TARGET controls its
@@ -891,17 +830,6 @@ Security and deployment:
 
 ======================================================================
 
-=======
-Security and deployment:
-  Authentication uses the backend database. The frontend uses a same-origin
-  Next.js rewrite for local backend calls; API_PROXY_TARGET controls its
-  destination. Direct browser calls require the frontend origin in backend
-  CORS_ORIGINS. A deployed Next.js server must be able to reach the backend.
-
-
-======================================================================
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 17. COMMON TROUBLESHOOTING BY PIPELINE STAGE
 ======================================================================
 
@@ -909,17 +837,10 @@ Frontend status says Backend offline
   - Ensure Uvicorn is running and the terminal is still open.
   - Open http://localhost:8000/api/v1/health; expected JSON is
     {"status":"ok","service":"the-sweep"}.
-<<<<<<< HEAD
   - By default, Next.js forwards same-origin /api requests to
     http://127.0.0.1:8000. Set API_PROXY_TARGET if the backend is elsewhere.
   - If NEXT_PUBLIC_API_BASE_URL is set for direct browser calls, allow the
     frontend origin in backend CORS_ORIGINS.
-=======
-  - By default, Next.js forwards same-origin /api requests to
-    http://127.0.0.1:8000. Set API_PROXY_TARGET if the backend is elsewhere.
-  - If NEXT_PUBLIC_API_BASE_URL is set for direct browser calls, allow the
-    frontend origin in backend CORS_ORIGINS.
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
 Upload fails
   - Check extension is .csv, file is not empty, size is within configured
@@ -942,11 +863,7 @@ PowerShell says npm.ps1 is blocked
 
 
 ======================================================================
-<<<<<<< HEAD
 
-=======
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 18. QUICK LOCAL RUN COMMANDS
 ======================================================================
 
@@ -970,7 +887,6 @@ Backend health and interactive API documentation:
 
 
 ======================================================================
-<<<<<<< HEAD
 
 BACKEND SOURCE FILES
   backend/app/main.py                    FastAPI setup, helpers and routes.
@@ -985,19 +901,3 @@ BACKEND SOURCE FILES
 
 End of backend guide.
 
-=======
-
-BACKEND SOURCE FILES
-  backend/app/main.py                    FastAPI setup, helpers and routes.
-  backend/app/core/config.py            Runtime settings and CORS.
-  backend/app/core/errors.py            Standard API errors.
-  backend/app/core/logging.py           Logging configuration.
-  backend/app/services/csv_service.py   CSV reading and data profile.
-  backend/app/services/cleaner.py       Cleaning and audit process.
-  backend/app/services/visualizations.py SVG chart creation.
-  backend/app/services/registry.py      In-memory file and job records.
-  backend/tests/test_api.py             Backend API tests.
-
-End of backend guide.
-
->>>>>>> b4abb6a86acae37450323819053de10423ea1772

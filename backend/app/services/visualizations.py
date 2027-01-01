@@ -33,11 +33,7 @@ def build_charts(frame: pd.DataFrame, analysis: dict) -> list[dict]:
     charts: list[dict] = []
 
     numeric_columns = _numeric_columns(frame, analysis)
-<<<<<<< HEAD
     date_columns = _date_columns(frame, analysis)
-=======
-    date_columns = _date_columns(frame)
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
     categorical_columns = _categorical_columns(
         frame,
         numeric_columns,
@@ -456,7 +452,6 @@ def _numeric_columns(
     frame: pd.DataFrame,
     analysis: dict,
 ) -> list[str]:
-<<<<<<< HEAD
     known_numeric = [
         str(name)
         for name in analysis.get("numeric_statistics", {}).keys()
@@ -481,42 +476,10 @@ def _numeric_columns(
         if converted.notna().mean() >= 0.85:
             result.append(name)
             result_set.add(name)
-=======
-
-    known_numeric = [
-        str(name)
-        for name in analysis.get(
-            "numeric_statistics",
-            {},
-        ).keys()
-    ]
-
-    result = [
-        name
-        for name in known_numeric
-        if name in frame.columns
-    ]
-
-    # Fallback detection.
-    for column in frame.columns:
-        name = str(column)
-
-        if name in result:
-            continue
-
-        converted = pd.to_numeric(
-            frame[column],
-            errors="coerce",
-        )
-
-        if converted.notna().mean() >= 0.85:
-            result.append(name)
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
     return result
 
 
-<<<<<<< HEAD
 def _date_columns(frame: pd.DataFrame, analysis: dict | None = None) -> list[str]:
     import warnings
 
@@ -555,41 +518,6 @@ def _date_columns(frame: pd.DataFrame, analysis: dict | None = None) -> list[str
         if valid_set and float(sample.isin(valid_set).mean()) >= 0.70:
             result.append(name_str)
             seen.add(name_str)
-=======
-def _date_columns(frame: pd.DataFrame) -> list[str]:
-    result: list[str] = []
-
-    for column in frame.columns:
-        series = frame[column]
-
-        if pd.api.types.is_datetime64_any_dtype(series):
-            result.append(str(column))
-            continue
-
-        name = str(column).lower()
-
-        date_name_signal = any(
-            token in name
-            for token in (
-                "date",
-                "time",
-                "timestamp",
-                "year",
-                "month",
-            )
-        )
-
-        if not date_name_signal:
-            continue
-
-        parsed = pd.to_datetime(
-            series,
-            errors="coerce",
-        )
-
-        if parsed.notna().mean() >= 0.70:
-            result.append(str(column))
->>>>>>> b4abb6a86acae37450323819053de10423ea1772
 
     return result
 
